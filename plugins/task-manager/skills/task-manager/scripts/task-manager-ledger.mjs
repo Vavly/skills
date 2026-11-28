@@ -11,6 +11,8 @@
  * The commands and the data model are in core.md, "Run folder and the ledger".
  */
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import * as path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -43,6 +45,7 @@ import {
   unpark,
   waitForAnswer,
 } from './lib/task-manager-core.mjs';
+import { permissionSync } from './lib/task-manager-permissions.mjs';
 
 const OPTIONS = {
   run: { type: 'string' },
@@ -94,6 +97,8 @@ const OPTIONS = {
   'tool-uses': { type: 'string' },
   'duration-ms': { type: 'string' },
   cost: { type: 'string' },
+  clone: { type: 'string', multiple: true },
+  write: { type: 'boolean' },
 };
 
 function need(values, name) {
@@ -188,6 +193,16 @@ const COMMANDS = {
   'notify-test': (v, root) => notifyTest(root),
   'start-session': (v, root) => startSession(root, need(v, 'run'), { evenIfActive: v['even-if-active'] }),
   show: (v, root) => (v.layer ? showLayer(root, need(v, 'run'), v.layer) : show(root, need(v, 'run'))),
+  permissions: (v, root, env) => {
+    // A session that nobody watches must never give itself a permission: only the user approves one.
+    if (v.write && env.TASK_MANAGER_NO_TERMINAL === '1') throw new LedgerError('a session with no terminal cannot add permissions; the user must approve them in a session');
+    return permissionSync(root, {
+      checkout: need(v, 'checkout'),
+      clones: v.clone ?? [],
+      write: v.write === true,
+      userDir: env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'),
+    });
+  },
 };
 
 export function main(argv, env = process.env) {

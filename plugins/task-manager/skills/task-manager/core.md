@@ -64,6 +64,42 @@ file. A section that says "none" means that its step does not apply: skip the st
 the report. The hard rules below win over the profile. The profile wins over every example in
 these files.
 
+## The permissions of the clones
+
+A **clone** is a checkout of the same repository: its `origin` remote is the same. When the user
+approves an action with "do not ask again", Claude Code records the rule in
+`.claude/settings.local.json` of that clone only. A run in another clone then asks again, and the
+agents wait for the user, or a session with no terminal stops. So check the clones before the
+first agent starts.
+
+1. Run `L permissions --checkout <checkout>`. It finds the clones in the checkouts of all runs of
+   the runs root and in `resume.checkouts` of its config. It writes nothing. For each clone, it
+   prints `missing` (the allow rules that another clone has and this clone does not have),
+   `missingDirectories` (the same for `additionalDirectories`), `denied` (rules that a deny rule
+   of this clone refuses: they never go to it) and `error` (a settings file that it cannot read).
+   A rule that names the path of its own clone names the path of the other clone in the copy.
+2. If `inSync` is `true`, continue. Say nothing about it.
+3. If `inSync` is `false`, ask the user one question. Give the number of missing rules for each
+   clone, and list the rules that the checkout of this run misses, word for word. A rule is a
+   permission, so give the user the text, not a summary. Options: "Add them to every clone"
+   (recommended) and "Do not add them". Give an `error` as a problem to correct by hand.
+4. On a yes, run `L permissions --checkout <checkout> --write`. It adds the missing rules to each
+   clone, and it removes no rule. It refuses a clone whose `settings.local.json` git does not
+   ignore, because a commit must not carry the approvals of this machine. Tell the user each
+   clone in `refused`, with its reason.
+5. On a no, continue. The agents can ask for the same actions again.
+
+Rules:
+
+- Never write a permission rule with your own tools. Only `L permissions --write` writes one, and
+  only after the user's yes in this session. A yes is for this check only: ask again at the next
+  run.
+- A session with no terminal never writes: `L` refuses `--write` there. Record the missing rules
+  of the checkout with `L event --type note --summary "<n> permission rules of other clones are
+  missing here"`, and continue.
+- A clone that has no run in the runs root is not found. Give its absolute path with
+  `--clone <path>` when the user names it.
+
 ## Hard rules
 
 1. **One checkout, one writer.** No agent creates or enters a git worktree. Only one agent may change the
@@ -427,7 +463,7 @@ another folder.
 - Never put a run-folder path in a commit or a PR body. The path is local to this machine.
 - The layers of finished runs (tier, rounds, escalation) are the data to tune the tiers.
 
-**Commands for each event.** Each command except `init` and `list` takes `--run <id>`; the
+**Commands for each event.** Each command except `init`, `list` and `permissions` takes `--run <id>`; the
 steps below leave it out. In each command, `--layer` takes the layer id.
 
 | Event | Command |
@@ -435,6 +471,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Start a run (the intake of your kind file) | `L init [--kind tasks] --title --checkout --request-file --layers-file` |
 | Check the plan of a run, and write nothing (`/task-manager preview`) | `L init --dry-run` with the same options. It prints the run that `init` would make, `activeRun` and `pausedRuns` for the checkout, and a token estimate from earlier runs. Only `init` takes `--dry-run`. |
 | A decision of the user at intake | `L decision --question --answer` |
+| Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
 | A run field changes: state, stage, next step, CI | `L run --set key=value ...` |
@@ -490,7 +527,8 @@ session. In that session:
    `L list --checkout <absolute path of this checkout> --state active,paused`. If it gives more
    than one run, ask the user which one. If it reports a broken run folder, tell the user.
 2. **Check the checkout.** If this session's checkout is not the run's checkout, stop. Tell the
-   user which checkout owns the run. Then find the profile ("The profile").
+   user which checkout owns the run. Then find the profile ("The profile"). Then check the
+   permissions of the clones ("The permissions of the clones"), before step 5 starts an agent.
 3. **Read the state.** Run `L show --run <id>`. It gives the request, the decisions, each layer
    with its column, SHAs and agent ids, the parked layers with their SHAs and answers, the open and
    the recently answered questions, the follow-ups, the last events and the next step. Then run

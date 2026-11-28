@@ -124,6 +124,30 @@ Agents write their plans and reports into the run folder. If your permission mod
 each write outside the project, add the folder to `permissions.additionalDirectories` in your
 settings.
 
+## Permissions in more than one clone
+
+If you work in several clones of one repository, an approval with "do not ask again" goes into
+`.claude/settings.local.json` of that clone only. A run in another clone then asks for the same
+action again, and a session with no terminal stops at it.
+
+At the start of a run and at each resume, the orchestrator compares the clones. A clone is a
+checkout with the same `origin` remote, from the checkouts of the runs in the runs folder. When a
+clone misses rules that another clone has, the orchestrator shows you the rules and asks one
+question. On your yes, it adds them to every clone. To do the same check yourself:
+
+```sh
+node skills/task-manager/scripts/task-manager-ledger.mjs permissions --checkout "$PWD"          # only reports
+node skills/task-manager/scripts/task-manager-ledger.mjs permissions --checkout "$PWD" --write  # adds the missing rules
+```
+
+- A rule that names the path of its own clone names the path of the other clone in the copy.
+- It copies `permissions.allow` and `permissions.additionalDirectories`. It never removes a rule,
+  and it never adds a rule that a deny rule of that clone names.
+- It writes only a `settings.local.json` that git ignores, so a commit cannot carry your
+  approvals. A tracked `.claude/settings.json` is not a source: git already shares it.
+- A session with no terminal cannot add rules. Only you can approve them.
+- `--clone <path>` adds a clone that has no run yet.
+
 ## Notifications
 
 The ledger can tell you when a run needs you, so you do not have to watch the dashboard. Put the
@@ -293,6 +317,7 @@ follow `core.md` and the briefs. The plugin has no hooks.
 | `report-brief.md` | The agents of a report task |
 | `restack.md` | The restacker and the stack verifier |
 | `scripts/lib/task-manager-notify.mjs` | The senders of the notifications |
+| `scripts/lib/task-manager-permissions.mjs` | The comparison of the permission rules of the clones |
 | `bin/task-manager` | You: one short command for the dashboard and the ledger |
 | `setup.md`, `admin.md`, `profile-template.md` | The two side modes, and the profile |
 
