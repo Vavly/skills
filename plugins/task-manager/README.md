@@ -149,8 +149,8 @@ node skills/task-manager/scripts/task-manager-ledger.mjs permissions --checkout 
 - It writes only a `settings.local.json` that git ignores, so a commit cannot carry your
   approvals. It never replaces a symlinked file, and the file keeps its mode. A tracked
   `.claude/settings.json` is not a source: git already shares it.
-- A session with no terminal cannot add rules. Only you can approve them. On the admin page, only a
-  confirmed answer is a yes for it. The check in `L` is a guard, not a sandbox: a session whose
+- A session with no terminal cannot add rules. Only you can approve them, in a session with a
+  terminal: the admin page has no such question. The check in `L` is a guard, not a sandbox: a session whose
   `resume.args` permit any shell command can go around it.
 - `--clone <path>` adds a clone that has no run yet.
 

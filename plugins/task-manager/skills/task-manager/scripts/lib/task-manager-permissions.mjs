@@ -147,7 +147,14 @@ function readOrError(file) {
 function writeBlock(dir, local) {
   if (local.error) return local.error;
   const file = path.join(dir, LOCAL);
-  if (existsSync(file) && lstatSync(file).isSymbolicLink()) return `${file} is a symlink; change the file that it points to by hand`;
+  // lstat, not existsSync: a link to a missing file is still a link, and a rename would replace it.
+  let link = false;
+  try {
+    link = lstatSync(file).isSymbolicLink();
+  } catch {
+    link = false;
+  }
+  if (link) return `${file} is a symlink; change the file that it points to by hand`;
   if (!git(dir, ['check-ignore', '-q', LOCAL]).ok) return `git does not ignore ${LOCAL} in ${dir}, so a commit can carry it. Add it to .gitignore first.`;
   return null;
 }

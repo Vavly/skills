@@ -90,12 +90,12 @@ first agent starts.
    (recommended) and "Do not add them".
    - At intake, it is one of the intake decisions. Record the answer after `L init` with
      `L decision --question "Permissions of the clones" --answer "<yes or no>: <n> rules"`.
-   - At a resume, the run exists. Ask in text, and record it with
-     `L ask --session-only --question "<the question with the list>" --option "Add them to the clones"
-     --option "Do not add them"`. Start the answer watcher. The question blocks no layer: continue
-     with step 5 of "Resume", and act on the answer when it comes.
-   - Do not ask again in a run that has a "Do not add them" answer to this question already. Say in
-     one line that the clones are not in sync.
+   - At a resume, ask in text, and do not wait for the answer: continue with the next step of
+     "Resume". Do not record the question with `L ask`. An open question in the ledger would let
+     the admin page answer it, where no session can act on the yes, and it would block `L add`
+     in a stack run. Record the answer, when it comes, with the same `L decision` as at intake.
+   - Do not ask again in a run that has a decision "Permissions of the clones" whose answer starts
+     with "no". Say in one line that the clones are not in sync.
 4. On a yes, run `L permissions --checkout <checkout> --write`. It adds the proposed items to each
    clone, and it removes no rule. Tell the user each clone in `refused`, with its reason.
 5. On a no, continue. The agents can ask for the same actions again.
@@ -103,9 +103,8 @@ first agent starts.
 Rules:
 
 - Never write a permission rule with your own tools. Only `L permissions --write` writes one, and
-  only after the user's yes to this question in this run. Adding a permission is like the
-  session-only actions in "Questions and parked layers": a plain answer from the admin page is
-  not a yes. A confirmed answer is a yes.
+  only after the user's yes to this question in a session with a terminal. An answer from the
+  admin page is never a yes for it: the page has no such question.
 - Write only what the user saw. If the output of the check changed before the write (new items
   in `proposed`), ask again.
 - A session with no terminal never writes: `L` refuses `--write` there. If `proposed` is not empty,
@@ -214,7 +213,7 @@ before the run exists.
 |---|---|---|
 | Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions (also the permissions of the clones), a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
 | Run-level: nothing can move without the answer | A dirty tree at a resume, an empty commit after a rebase (stack run), which follow-ups to file, the merge yes (stack run) | `L ask` (no `--layer`). Ask in text, start the answer watcher (below), and stop your turn. The answer comes as a message, or from the admin page. The empty commit and the merge yes are session-only (below): their answer comes as a message, or as a confirmed answer from the admin page. |
-| Run-level, but nothing waits for it | The permissions of the clones at a resume ("The permissions of the clones") | `L ask --session-only` (no `--layer`). Ask in text, start the answer watcher, and continue the loop. |
+| In the session only, and nothing waits for it | The permissions of the clones at a resume ("The permissions of the clones") | Ask in text, and continue the loop. No `L ask`: the admin page must not answer it. Record the answer with `L decision`. |
 | Layer-level: only this layer must wait | A scope widening for this layer, a decision that its source gives to the user, an open data-loss finding at the round limit, a refused command with no safe alternative | Ask in text, park the layer, and continue with another layer. |
 
 **Ask a layer-level question in text.** Put it in your progress line to the user. Give the run id,
@@ -227,8 +226,7 @@ answer watcher starts you again.
 **The user can answer in two places.** One is a message in the session. The other is the admin
 page, which records the answer in the ledger for you (`via: dashboard`). Both are the user's
 answer, and both count as the user's yes for hard rule 6. The exceptions are the actions that cannot be undone or that go out of this machine: a merge, an
-unstack, a dropped commit, a force-push outside the restack procedure, the copy of permission
-rules between clones at a resume ("The permissions of the clones"), and each outward action of
+unstack, a dropped commit, a force-push outside the restack procedure, and each outward action of
 a report layer (a deploy, a write to a database or a service, a comment or a message, and the
 send step of an issue layer or a comment layer). Ask these
 with `--session-only` (`L ask --session-only`, or `L park --session-only` for a layer that parks):
@@ -543,8 +541,7 @@ session. In that session:
    `L list --checkout <absolute path of this checkout> --state active,paused`. If it gives more
    than one run, ask the user which one. If it reports a broken run folder, tell the user.
 2. **Check the checkout.** If this session's checkout is not the run's checkout, stop. Tell the
-   user which checkout owns the run. Then find the profile ("The profile"). Then check the
-   permissions of the clones ("The permissions of the clones"), before step 5 starts an agent.
+   user which checkout owns the run. Then find the profile ("The profile").
 3. **Read the state.** Run `L show --run <id>`. It gives the request, the decisions, each layer
    with its column, SHAs and agent ids, the parked layers with their SHAs and answers, the open and
    the recently answered questions, the follow-ups, the last events and the next step. Then run
@@ -569,6 +566,8 @@ session. In that session:
    - Tasks run only: for each task with a `ciRunUrl` and `ciResult=pending`, read the run with
      step 4 of "Run CI on a PR and check it". If the run is `completed`, record the result that
      came while no session ran.
+   - Check the permissions of the clones ("The permissions of the clones"). `L show` of step 3
+     gives the decisions, so you know if the user said no earlier in this run.
 5. **Start new agents.** A session cannot send messages to the agents of an earlier session. Use
    the layer's current tier: M if it was escalated.
    - Implementer, when the layer stopped before its first report (step B): launch a new one. Tell

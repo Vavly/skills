@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -255,4 +255,22 @@ test('P11. the CLI writes with several --clone flags, and resume.checkouts is a 
   assert.equal(result.inSync, true);
   assert.equal(result.written.length, 4, 'a, b, c and d get the rule of e');
   assert.deepEqual(readLocal(d).permissions.allow, ['Bash(gh run view *)']);
+});
+
+test('P12. a link to a missing settings file is still a link, and a deny rule of the user goes to no clone', () => {
+  const { base, root, a, b } = world();
+  const dangling = clone(path.join(base, 'app-dangling'), ORIGIN_SSH);
+  mkdirSync(path.join(dangling, '.claude'));
+  symlinkSync(path.join(base, 'no-such.json'), path.join(dangling, '.claude', 'settings.local.json'));
+  const userDir = path.join(base, 'user');
+  mkdirSync(userDir);
+  writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ permissions: { deny: ['Bash(curl *)'] } }));
+  settings(a, { permissions: { allow: ['Bash(gh pr *)', 'Bash(curl *)'] } });
+
+  const result = permissionSync(root, { checkout: a, clones: [dangling], userDir, write: true });
+  assert.match(of(result, dangling).blocked, /symlink/);
+  assert.deepEqual(result.refused.map((r) => r.checkout), [dangling]);
+  assert.equal(lstatSync(path.join(dangling, '.claude', 'settings.local.json')).isSymbolicLink(), true);
+  assert.deepEqual(readLocal(b).permissions.allow, ['Bash(gh pr *)']);
+  assert.deepEqual(of(result, b).denied, [{ rule: 'Bash(curl *)', from: [a] }]);
 });
