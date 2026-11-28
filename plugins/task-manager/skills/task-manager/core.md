@@ -66,37 +66,51 @@ these files.
 
 ## The permissions of the clones
 
-A **clone** is a checkout of the same repository: its `origin` remote is the same. When the user
-approves an action with "do not ask again", Claude Code records the rule in
+A **clone** is the top folder of a checkout of the same repository: its `origin` remote is the
+same. When the user approves an action with "do not ask again", Claude Code records the rule in
 `.claude/settings.local.json` of that clone only. A run in another clone then asks again, and the
 agents wait for the user, or a session with no terminal stops. So check the clones before the
 first agent starts.
 
 1. Run `L permissions --checkout <checkout>`. It finds the clones in the checkouts of all runs of
-   the runs root and in `resume.checkouts` of its config. It writes nothing. For each clone, it
-   prints `missing` (the allow rules that another clone has and this clone does not have),
-   `missingDirectories` (the same for `additionalDirectories`), `denied` (rules that a deny rule
-   of this clone refuses: they never go to it) and `error` (a settings file that it cannot read).
-   A rule that names the path of its own clone names the path of the other clone in the copy.
-2. If `inSync` is `true`, continue. Say nothing about it.
-3. If `inSync` is `false`, ask the user one question. Give the number of missing rules for each
-   clone, and list the rules that the checkout of this run misses, word for word. A rule is a
-   permission, so give the user the text, not a summary. Options: "Add them to every clone"
-   (recommended) and "Do not add them". Give an `error` as a problem to correct by hand.
-4. On a yes, run `L permissions --checkout <checkout> --write`. It adds the missing rules to each
-   clone, and it removes no rule. It refuses a clone whose `settings.local.json` git does not
-   ignore, because a commit must not carry the approvals of this machine. Tell the user each
-   clone in `refused`, with its reason.
+   the runs root and in `resume.checkouts` of its config. It writes nothing. It prints:
+   - `proposed` and `proposedDirectories`: every allow rule and every `additionalDirectories`
+     entry that a write adds, as its source clone has it, with `from` (the source clones) and
+     `to` (the clones that get it). A rule that names the path of its source clone names the path
+     of each other clone in the copy.
+   - for each clone: `missing`, `missingDirectories`, `denied` (rules that a deny rule of a clone
+     or of the user refuses: they go to no clone), `error` (a settings file that it cannot read)
+     and `blocked` (why a write to this clone cannot happen).
+2. If `proposed` and `proposedDirectories` are both empty, ask nothing. If a clone has an `error`
+   or a `blocked` reason, tell the user in one line, as a problem to correct by hand. Then
+   continue.
+3. Else ask the user one question. List each item of `proposed` and `proposedDirectories` word for
+   word, with its `from` and `to` clones (the last folder name of each path is sufficient). An item
+   is a permission, so give the user the text, not a summary. Options: "Add them to the clones"
+   (recommended) and "Do not add them".
+   - At intake, it is one of the intake decisions. Record the answer after `L init` with
+     `L decision --question "Permissions of the clones" --answer "<yes or no>: <n> rules"`.
+   - At a resume, the run exists. Ask in text, and record it with
+     `L ask --session-only --question "<the question with the list>" --option "Add them to the clones"
+     --option "Do not add them"`. Start the answer watcher. The question blocks no layer: continue
+     with step 5 of "Resume", and act on the answer when it comes.
+   - Do not ask again in a run that has a "Do not add them" answer to this question already. Say in
+     one line that the clones are not in sync.
+4. On a yes, run `L permissions --checkout <checkout> --write`. It adds the proposed items to each
+   clone, and it removes no rule. Tell the user each clone in `refused`, with its reason.
 5. On a no, continue. The agents can ask for the same actions again.
 
 Rules:
 
 - Never write a permission rule with your own tools. Only `L permissions --write` writes one, and
-  only after the user's yes in this session. A yes is for this check only: ask again at the next
-  run.
-- A session with no terminal never writes: `L` refuses `--write` there. Record the missing rules
-  of the checkout with `L event --type note --summary "<n> permission rules of other clones are
-  missing here"`, and continue.
+  only after the user's yes to this question in this run. Adding a permission is like the
+  session-only actions in "Questions and parked layers": a plain answer from the admin page is
+  not a yes. A confirmed answer is a yes.
+- Write only what the user saw. If the output of the check changed before the write (new items
+  in `proposed`), ask again.
+- A session with no terminal never writes: `L` refuses `--write` there. If `proposed` is not empty,
+  record `L event --type note --summary "<n> permission rules of other clones are missing here"`,
+  ask nothing, and continue.
 - A clone that has no run in the runs root is not found. Give its absolute path with
   `--clone <path>` when the user names it.
 
@@ -194,12 +208,13 @@ the whole session until the user answers, and the admin page cannot answer its d
 the run exists, ask in text and record the question in the ledger. Use `AskUserQuestion` only
 before the run exists.
 
-**Three kinds of question.**
+**Four kinds of question.**
 
 | Kind | Examples | How to ask |
 |---|---|---|
-| Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions, a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
+| Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions (also the permissions of the clones), a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
 | Run-level: nothing can move without the answer | A dirty tree at a resume, an empty commit after a rebase (stack run), which follow-ups to file, the merge yes (stack run) | `L ask` (no `--layer`). Ask in text, start the answer watcher (below), and stop your turn. The answer comes as a message, or from the admin page. The empty commit and the merge yes are session-only (below): their answer comes as a message, or as a confirmed answer from the admin page. |
+| Run-level, but nothing waits for it | The permissions of the clones at a resume ("The permissions of the clones") | `L ask --session-only` (no `--layer`). Ask in text, start the answer watcher, and continue the loop. |
 | Layer-level: only this layer must wait | A scope widening for this layer, a decision that its source gives to the user, an open data-loss finding at the round limit, a refused command with no safe alternative | Ask in text, park the layer, and continue with another layer. |
 
 **Ask a layer-level question in text.** Put it in your progress line to the user. Give the run id,
@@ -212,7 +227,8 @@ answer watcher starts you again.
 **The user can answer in two places.** One is a message in the session. The other is the admin
 page, which records the answer in the ledger for you (`via: dashboard`). Both are the user's
 answer, and both count as the user's yes for hard rule 6. The exceptions are the actions that cannot be undone or that go out of this machine: a merge, an
-unstack, a dropped commit, a force-push outside the restack procedure, and each outward action of
+unstack, a dropped commit, a force-push outside the restack procedure, the copy of permission
+rules between clones at a resume ("The permissions of the clones"), and each outward action of
 a report layer (a deploy, a write to a database or a service, a comment or a message, and the
 send step of an issue layer or a comment layer). Ask these
 with `--session-only` (`L ask --session-only`, or `L park --session-only` for a layer that parks):
@@ -471,7 +487,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Start a run (the intake of your kind file) | `L init [--kind tasks] --title --checkout --request-file --layers-file` |
 | Check the plan of a run, and write nothing (`/task-manager preview`) | `L init --dry-run` with the same options. It prints the run that `init` would make, `activeRun` and `pausedRuns` for the checkout, and a token estimate from earlier runs. Only `init` takes `--dry-run`. |
 | A decision of the user at intake | `L decision --question --answer` |
-| Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
+| Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "proposed", "proposedDirectories", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
 | A run field changes: state, stage, next step, CI | `L run --set key=value ...` |

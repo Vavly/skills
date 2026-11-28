@@ -130,10 +130,12 @@ If you work in several clones of one repository, an approval with "do not ask ag
 `.claude/settings.local.json` of that clone only. A run in another clone then asks for the same
 action again, and a session with no terminal stops at it.
 
-At the start of a run and at each resume, the orchestrator compares the clones. A clone is a
-checkout with the same `origin` remote, from the checkouts of the runs in the runs folder. When a
-clone misses rules that another clone has, the orchestrator shows you the rules and asks one
-question. On your yes, it adds them to every clone. To do the same check yourself:
+At the start of a run and at each resume, the orchestrator compares the clones. A clone is the
+top folder of a checkout with the same `origin` remote. The clones come from the checkouts of the
+runs in the runs folder and from `resume.checkouts`. A symlink to a clone is the same clone. When a
+clone misses rules that another clone has, the orchestrator shows you each rule word for word, with
+the clones that it comes from and goes to, and asks one question. On your yes, it adds them. To do
+the same check yourself:
 
 ```sh
 node skills/task-manager/scripts/task-manager-ledger.mjs permissions --checkout "$PWD"          # only reports
@@ -141,11 +143,15 @@ node skills/task-manager/scripts/task-manager-ledger.mjs permissions --checkout 
 ```
 
 - A rule that names the path of its own clone names the path of the other clone in the copy.
-- It copies `permissions.allow` and `permissions.additionalDirectories`. It never removes a rule,
-  and it never adds a rule that a deny rule of that clone names.
+- It copies `permissions.allow` and `permissions.additionalDirectories`. A `~` or a relative entry
+  becomes an absolute path. It never removes a rule, and it never adds a rule that a deny rule of
+  any clone, or of your user settings, names.
 - It writes only a `settings.local.json` that git ignores, so a commit cannot carry your
-  approvals. A tracked `.claude/settings.json` is not a source: git already shares it.
-- A session with no terminal cannot add rules. Only you can approve them.
+  approvals. It never replaces a symlinked file, and the file keeps its mode. A tracked
+  `.claude/settings.json` is not a source: git already shares it.
+- A session with no terminal cannot add rules. Only you can approve them. On the admin page, only a
+  confirmed answer is a yes for it. The check in `L` is a guard, not a sandbox: a session whose
+  `resume.args` permit any shell command can go around it.
 - `--clone <path>` adds a clone that has no run yet.
 
 ## Notifications

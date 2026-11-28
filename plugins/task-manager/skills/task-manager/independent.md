@@ -35,7 +35,8 @@ contain (for example step H, hard rule 6 or "Implementer tiers"), that step or s
    active run, tell the user and ask: resume it, or start a new run. A new run needs the active run
    `paused` or `finished` first. A paused run with open PRs that wait for the user does not block
    a new run.
-   Then check the permissions of the clones ("The permissions of the clones" in `core.md`).
+   For a new run (not a resume), check the permissions of the clones ("The permissions of the
+   clones" in `core.md`). A resume does the check in its own step 2.
 2. Find the profile ("The profile" in `core.md`). If the checkout has none, make one now, and
    ask the user to confirm it in step 5. Then find the source of record for each task ("Find the
    source of record" in `core.md`).

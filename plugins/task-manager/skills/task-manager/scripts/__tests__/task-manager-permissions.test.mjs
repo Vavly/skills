@@ -1,18 +1,19 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { initRun } from '../lib/task-manager-core.mjs';
-import { moveRule, permissionSync, repoKey } from '../lib/task-manager-permissions.mjs';
+import { directoryOf, moveRule, permissionSync, repoKey } from '../lib/task-manager-permissions.mjs';
 import { main } from '../task-manager-ledger.mjs';
 
 const ORIGIN_SSH = 'git@github.com:Owner/App.git';
 const ORIGIN_HTTPS = 'https://github.com/owner/app';
 
+/** A real path: the command prints the real path of each clone, and on macOS the temp folder is under a symlink. */
 function temp() {
-  return mkdtempSync(path.join(tmpdir(), 'task-manager-perms-'));
+  return realpathSync(mkdtempSync(path.join(tmpdir(), 'task-manager-perms-')));
 }
 
 /** A git clone at `dir` with this origin, which ignores the local settings unless `ignore` is false. */
@@ -56,7 +57,12 @@ test('P1. repoKey matches the SSH and the HTTPS URL of one repository, and moveR
   assert.equal(repoKey('git@github.com:Owner/App.git'), 'github.com/owner/app');
   assert.equal(repoKey('https://github.com/owner/app'), 'github.com/owner/app');
   assert.equal(repoKey('ssh://git@github.com:22/owner/app.git/'), 'github.com/owner/app');
-  assert.equal(repoKey('/srv/git/app.git'), '/srv/git/app');
+  assert.equal(repoKey('/srv/git/App.git'), 'file:/srv/git/App.git', 'a local path keeps its case and its name');
+  assert.equal(repoKey('../up.git', '/one/app'), 'file:/one/up.git');
+  assert.notEqual(repoKey('../up.git', '/one/app'), repoKey('../up.git', '/two/app'), 'a relative origin is relative to its clone');
+  assert.equal(directoryOf('~/runs', '/c', '/home/me'), '/home/me/runs');
+  assert.equal(directoryOf('../shared', '/x/app', '/home/me'), '/x/shared');
+  assert.equal(moveRule('Bash(cat /x/link/f /x/app/g)', ['/x/app', '/x/link'], '/y/b'), 'Bash(cat /y/b/f /y/b/g)');
   assert.equal(moveRule('Bash(git -C /x/app show HEAD)', '/x/app', '/y/app-b'), 'Bash(git -C /y/app-b show HEAD)');
   assert.equal(moveRule('Read(//x/app/**)', '/x/app', '/y/b'), 'Read(//y/b/**)');
   // The path of another clone that only starts with the same text is not this clone's path.
@@ -113,7 +119,7 @@ test('P4. a rule of the user settings is in every clone already, and a named fol
   const result = permissionSync(root, { checkout: b, clones: [other, path.join(base, 'gone')], userDir });
   assert.equal(result.inSync, true);
   assert.deepEqual(result.skipped, [
-    { checkout: other, reason: 'another repository, or no origin remote' },
+    { checkout: other, reason: 'a clone of another repository' },
     { checkout: path.join(base, 'gone'), reason: 'the folder does not exist' },
   ]);
 });
@@ -153,4 +159,100 @@ test('P6. a checkout with no origin has no clones; the CLI refuses --write in a 
   assert.match(unwatched.stderr, /no terminal cannot add permissions/);
   assert.equal(main(['permissions', '--checkout', 'relative/path'], env).code, 1);
   assert.equal(main(['permissions'], env).code, 1);
+});
+
+test('P7. a ~ or a relative additional directory means the same folder in every clone, not a folder of the current directory', () => {
+  const { base, root, a, b } = world();
+  const home = path.join(base, 'home');
+  settings(a, { permissions: { additionalDirectories: ['~/runs', '../shared', 'docs'] } });
+  settings(b, { permissions: { additionalDirectories: [path.join(home, 'runs')] } });
+
+  const result = permissionSync(root, { checkout: b, home, write: true });
+  assert.deepEqual(result.proposedDirectories, [], 'nothing is left to propose after the write');
+  assert.deepEqual(result.written, [path.join(b, '.claude', 'settings.local.json')]);
+  assert.deepEqual(readLocal(b).permissions.additionalDirectories, [path.join(home, 'runs'), path.join(base, 'shared'), path.join(b, 'docs')]);
+  assert.equal(result.inSync, true);
+});
+
+test('P8. a symlink to a clone is the same clone, and a subfolder of a clone is not a clone', () => {
+  const { base, root, a, b } = world();
+  const link = path.join(base, 'b-link');
+  symlinkSync(b, link);
+  runIn(root, link, 'four');
+  mkdirSync(path.join(a, 'packages', 'web'), { recursive: true });
+  runIn(root, path.join(a, 'packages', 'web'), 'five');
+  settings(a, { permissions: { allow: [`Bash(git -C ${a} show HEAD)`] } });
+  settings(b, { permissions: { allow: [`Bash(git -C ${link} log)`] } });
+
+  const result = permissionSync(root, { checkout: link, write: true });
+  assert.equal(result.checkout, b);
+  assert.deepEqual(result.clones.map((c) => c.checkout).sort(), [a, b].sort());
+  assert.deepEqual(result.written.sort(), [a, b].map((d) => path.join(d, '.claude', 'settings.local.json')).sort());
+  // b names itself through the link: the same rule with its real path is not missing there.
+  assert.deepEqual(readLocal(b).permissions.allow, [`Bash(git -C ${link} log)`, `Bash(git -C ${b} show HEAD)`]);
+  assert.deepEqual(readLocal(a).permissions.allow, [`Bash(git -C ${a} show HEAD)`, `Bash(git -C ${a} log)`]);
+  assert.equal(existsSync(path.join(a, 'packages', 'web', '.claude')), false);
+  assert.equal(result.inSync, true);
+});
+
+test('P9. a rule that any clone denies goes to no clone, and the proposal lists every item that a write adds', () => {
+  const { base, root, a, b } = world();
+  const c = clone(path.join(base, 'app-c'), ORIGIN_SSH);
+  settings(a, { permissions: { allow: ['Bash(rm -rf build)', 'Bash(gh pr *)', `Read(/${a}/**)`], additionalDirectories: ['/data'] } });
+  settings(b, { permissions: { allow: [], ask: ['Bash(git push *)'] } });
+  settings(c, { permissions: { deny: ['Bash(rm -rf build)'] } });
+
+  const result = permissionSync(root, { checkout: b, clones: [c] });
+  assert.deepEqual(of(result, b).denied, [{ rule: 'Bash(rm -rf build)', from: [a] }]);
+  assert.deepEqual(result.proposed, [
+    { rule: 'Bash(gh pr *)', from: [a], to: [b, c] },
+    { rule: `Read(/${a}/**)`, from: [a], to: [b, c] },
+  ]);
+  assert.deepEqual(result.proposedDirectories, [{ directory: '/data', from: [a], to: [b, c] }]);
+
+  permissionSync(root, { checkout: b, clones: [c], write: true });
+  assert.deepEqual(readLocal(b).permissions, { allow: ['Bash(gh pr *)', `Read(/${b}/**)`], ask: ['Bash(git push *)'], additionalDirectories: ['/data'] });
+  assert.deepEqual(readLocal(c).permissions.deny, ['Bash(rm -rf build)'], 'a deny rule stays');
+  assert.equal(readLocal(c).permissions.allow.includes('Bash(rm -rf build)'), false);
+});
+
+test('P10. an unreadable settings path is an error, not a crash; a symlinked file is never replaced; the mode of a file stays', () => {
+  const { base, root, a, b } = world();
+  const dirAsFile = clone(path.join(base, 'app-dir'), ORIGIN_SSH);
+  mkdirSync(path.join(dirAsFile, '.claude', 'settings.local.json'), { recursive: true });
+  const linked = clone(path.join(base, 'app-linked'), ORIGIN_SSH);
+  mkdirSync(path.join(linked, '.claude'));
+  writeFileSync(path.join(base, 'real.json'), '{}');
+  symlinkSync(path.join(base, 'real.json'), path.join(linked, '.claude', 'settings.local.json'));
+  settings(a, { permissions: { allow: ['Bash(gh pr *)'] } });
+  settings(b, { env: { TOKEN: 'x' } });
+  // A file that holds secrets keeps its mode after the write.
+  spawnSync('chmod', ['600', path.join(b, '.claude', 'settings.local.json')]);
+
+  const result = permissionSync(root, { checkout: a, clones: [dirAsFile, linked], write: true });
+  assert.match(of(result, dirAsFile).error, /cannot read/);
+  assert.match(result.refused.find((r) => r.checkout === linked).reason, /symlink/);
+  assert.equal(readFileSync(path.join(base, 'real.json'), 'utf8'), '{}');
+  assert.deepEqual(result.written, [path.join(b, '.claude', 'settings.local.json')]);
+  assert.equal(statSync(path.join(b, '.claude', 'settings.local.json')).mode & 0o777, 0o600);
+  assert.deepEqual(readLocal(b), { env: { TOKEN: 'x' }, permissions: { allow: ['Bash(gh pr *)'] } });
+  assert.deepEqual(result.proposed, [], 'a blocked clone gets no proposal: a yes cannot change it');
+  assert.equal(result.inSync, false);
+});
+
+test('P11. the CLI writes with several --clone flags, and resume.checkouts is a source of clones', () => {
+  const { base, root, a } = world();
+  const c = clone(path.join(base, 'app-c'), ORIGIN_SSH);
+  const d = clone(path.join(base, 'app-d'), ORIGIN_SSH);
+  const e = clone(path.join(base, 'app-e'), ORIGIN_SSH);
+  writeFileSync(path.join(root, 'config.json'), JSON.stringify({ resume: { checkouts: [e] } }));
+  settings(e, { permissions: { allow: ['Bash(gh run view *)'] } });
+  const env = { TASK_MANAGER_RUNS: root, CLAUDE_CONFIG_DIR: path.join(base, 'user') };
+
+  const out = main(['permissions', '--checkout', a, '--clone', c, '--clone', d, '--write'], env);
+  assert.equal(out.code, 0, out.stderr);
+  const result = JSON.parse(out.stdout);
+  assert.equal(result.inSync, true);
+  assert.equal(result.written.length, 4, 'a, b, c and d get the rule of e');
+  assert.deepEqual(readLocal(d).permissions.allow, ['Bash(gh run view *)']);
 });

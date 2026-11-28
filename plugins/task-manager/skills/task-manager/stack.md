@@ -43,7 +43,8 @@ and two or more PRs are open:
    `gh api "repos/{owner}/{repo}/stacks?per_page=1"` must exit 0. If it fails, the run uses the base
    chain only. After step 6, record the result as a decision, because `L show` always lists the
    decisions: `L decision --question "GitHub stacks" --answer "no GitHub stacks: <error>"`.
-   Then check the permissions of the clones ("The permissions of the clones" in `core.md`).
+   For a new run (not a resume), check the permissions of the clones ("The permissions of the
+   clones" in `core.md`). A resume does the check in its own step 2.
 2. Find the profile ("The profile" in `core.md`). If the checkout has none, make one now, and
    ask the user to confirm it in step 5. Then find the source of record for each task ("Find the
    source of record" in `core.md`).
