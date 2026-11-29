@@ -46,6 +46,7 @@ import {
   waitForAnswer,
 } from './lib/task-manager-core.mjs';
 import { permissionSync } from './lib/task-manager-permissions.mjs';
+import { profileInfo, profileSnapshot, profileWrite } from './lib/task-manager-profile.mjs';
 
 const OPTIONS = {
   run: { type: 'string' },
@@ -99,6 +100,9 @@ const OPTIONS = {
   cost: { type: 'string' },
   clone: { type: 'string', multiple: true },
   write: { type: 'boolean' },
+  expect: { type: 'string' },
+  snapshot: { type: 'boolean' },
+  'run-rules': { type: 'string' },
 };
 
 function need(values, name) {
@@ -193,6 +197,17 @@ const COMMANDS = {
   'notify-test': (v, root) => notifyTest(root),
   'start-session': (v, root) => startSession(root, need(v, 'run'), { evenIfActive: v['even-if-active'] }),
   show: (v, root) => (v.layer ? showLayer(root, need(v, 'run'), v.layer) : show(root, need(v, 'run'))),
+  profile: (v, root, env) => {
+    const checkout = need(v, 'checkout');
+    if (v.write && v.snapshot) throw new LedgerError('give --write or --snapshot, not both');
+    if (v.snapshot) return profileSnapshot(root, { checkout, run: need(v, 'run'), runRules: v['run-rules'], base: v.file });
+    if (v.write) {
+      // The repository profile gives the rules of every later run: only the user approves a change.
+      if (env.TASK_MANAGER_NO_TERMINAL === '1') throw new LedgerError('a session with no terminal cannot change the repository profile; the user must approve it in a session');
+      return profileWrite(root, { checkout, source: need(v, 'file'), expect: need(v, 'expect'), summary: need(v, 'summary'), run: v.run });
+    }
+    return profileInfo(root, { checkout });
+  },
   permissions: (v, root, env) => {
     // A session that nobody watches must never give itself a permission: only the user approves one.
     if (v.write && env.TASK_MANAGER_NO_TERMINAL === '1') throw new LedgerError('a session with no terminal cannot add permissions; the user must approve them in a session');

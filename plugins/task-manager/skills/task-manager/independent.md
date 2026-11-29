@@ -37,9 +37,9 @@ contain (for example step H, hard rule 6 or "Implementer tiers"), that step or s
    a new run.
    For a new run (not a resume), check the permissions of the clones ("The permissions of the
    clones" in `core.md`). A resume does the check in its own step 4.
-2. Find the profile ("The profile" in `core.md`). If the checkout has none, make one now, and
-   ask the user to confirm it in step 5. Then find the source of record for each task ("Find the
-   source of record" in `core.md`).
+2. Find the profile: do steps 1 to 5 of "At intake" in "The profile" in `core.md`. If you import
+   or derive a profile, ask the user to confirm it in step 5. Then find the source of record for
+   each task ("Find the source of record" in `core.md`).
 3. **The shared-code check.** For each pair of tasks, compare the files and the modules that their
    sources name, and the code that they will probably change. If two tasks will probably change
    the same code, or one task uses code that another task changes, tell the user. Recommend the
@@ -48,7 +48,7 @@ contain (for example step H, hard rule 6 or "Implementer tiers"), that step or s
 4. Give each task its tier (see "Implementer tiers"), from the source of record and the code that
    it touches.
 5. Ask every decision now ("Ask the decisions at intake" in `core.md`). A profile that you
-   made in step 2 is one of them. So is the question about the permissions of the clones, when
+   imported or derived in step 2 is one of them. So is the question about the permissions of the clones, when
    `proposed` or `proposedDirectories` of step 1 is not empty. On its yes, run
    `L permissions --checkout <checkout> --write` now, before an agent starts.
 6. Make the run. Write two files in your session scratchpad: `request.txt` with the user's request
@@ -61,8 +61,9 @@ contain (for example step H, hard rule 6 or "Implementer tiers"), that step or s
    --request-file <request.txt> --layers-file <layers.json>`. It prints `{"id", "dir"}`. `dir` is
    the run folder: use it, word for word, for `<run folder>` in every step and prompt. Then run
    `L run --run <id> --set stage=layers --set nextStep="Phase 1 step A for l1"`. Then record the
-   decisions of step 5, write a profile that you made to `<run folder>/profile.md`, and copy the
-   plan documents ("Copy the plan documents" in `core.md`). If the profile permits report tasks
+   decisions of step 5, copy the plan documents ("Copy the plan documents" in `core.md`), and do
+   steps 6 and 7 of "At intake" in "The profile" in `core.md` (the repository profile after a
+   yes, then the run profile). If the profile permits report tasks
    in parallel, record the limit ("Report layers in parallel" in `report-tasks.md`).
 7. Tell the user the run id, the order and the tier of each task, the result of the shared-code
    check, the decisions you recorded, and that the tasks run one at a time, or which report tasks
@@ -133,7 +134,8 @@ Then:
    changes, merged, or finished"`. Do not ask about a merge. Do not record a merge question.
    Exception: if every task of the run is `delivered`, nothing waits for a merge. Then run
    `L run --set stage=finish --set state=finished --set nextStep=null`, after the follow-up
-   question has its answer. If you asked no follow-up question, run it now.
+   question and the question of "Update the repository profile" have their answers. If you asked
+   neither, run it now.
 
 The user can then do one of these three actions, for each task, at any time:
 
@@ -226,7 +228,8 @@ the run. The new tasks join the run: do not start a second run for them.
      place of the loop.
    - If this session works on the run, wait for a stop point ("Questions and parked layers" in
      `core.md`).
-2. Do Phase 0 steps 2 to 4 for the new tasks only: the profile, the source of record of each
+2. Do Phase 0 steps 2 to 4 for the new tasks only: the run profile (new rules of this run: a new
+   `L profile --snapshot`, as "The profile" in `core.md` says), the source of record of each
    new task, the shared-code check (step 3) between the new tasks and the tasks of the run that
    are not `merged`, and the tier of each new task. Give each new task its outcome ("Outcomes" in
    `SKILL.md`). Then ask the user for a yes, in text, with the new tasks, their

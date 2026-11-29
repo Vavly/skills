@@ -1,10 +1,14 @@
 # Task-manager profile
 
 <!--
-This file gives the rules of one project to the `task-manager` skill. Its place is
-`.claude/task-manager.md` in the repository. The orchestrator, each implementer, each reviewer and
-the restacker read it in full. Keep every heading. Write "none" in a section that does not apply.
-Write only a command that works in this repository. Delete these comments when the file is complete.
+This file gives the rules of one repository to the `task-manager` skill: the repository profile.
+It is in the runs root, and every clone of the repository reads it. Only
+`L profile --write` changes it. Each run copies it to its run profile, with a last section
+"## This run" for the rules of that run only. Keep every heading. Write "none" in a section that
+does not apply. Write only a command that works in this repository. Write only lines that every
+later run needs: a plan of one run, the visible checks of its tasks, a choice for the end of one
+run, and a path outside the repository go in "This run". Delete these comments when the file is
+complete.
 -->
 
 ## Project
@@ -99,3 +103,11 @@ Write only a command that works in this repository. Delete these comments when t
 ## Scratch
 
 - Scratch folder: <a gitignored folder for agent outputs, for example `tmp/`, or "none">
+
+## Lessons
+
+<!-- Facts that earlier runs learned, for every later run: a command that fails and its fix, a check
+that agents missed, a CI behaviour. One line each, with the run id at the end. The orchestrator
+proposes them at the end of a run ("Update the repository profile" in core.md). -->
+
+- <for example "`npm test` needs `TZ=UTC`, or the date tests fail (2026-11-20-date-picker)", or "none">

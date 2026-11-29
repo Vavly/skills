@@ -42,13 +42,40 @@ profile to the agents; do not paste them. Tell each agent the run kind: `kind: s
 
 ## The profile
 
-This skill has no project rule of its own. The **profile** is the file that gives the rules of
-one project: its default branch, commands, checks, review skill, PR rules, CI, high-risk areas and
-user data. [profile-template.md](profile-template.md) lists its sections. Find it in this order:
+This skill has no project rule of its own. The **profile** gives the rules of one repository: its
+default branch, commands, checks, review skill, PR rules, CI, high-risk areas, user data, and the
+lessons of earlier runs. [profile-template.md](profile-template.md) lists its sections. There are
+two files:
 
-1. `<checkout>/.claude/task-manager.md`, if it exists. `/task-manager setup` writes it.
-2. `<run folder>/profile.md`, if it exists. An earlier session of this run made it.
-3. Neither exists: make one at intake, before the tiers.
+- The **repository profile** is for every run in every clone of one repository. It is in the
+  runs root, outside every clone. `L profile --checkout <checkout>` prints its path (`file`) and
+  its version (`sha`, `none` when it does not exist). The clones of a repository have the same
+  `origin` remote, so all of them read this one file: no commit and no copy is necessary. Only
+  `L profile --write` changes it, and only after the user's yes.
+- The **run profile** is `<run folder>/profile.md`. It is a copy of the repository profile at the
+  start of the run, with a last section "## This run": the rules of this run only.
+  `L profile --snapshot` writes it. Every agent of the run reads the run profile, and "the
+  profile" in these files means the run profile.
+
+**What goes where.** A line goes in the repository profile only if a later run, on another task,
+needs it too. Each line that holds for this run only goes in "This run": the plan to read first,
+the rules of that plan, the visible checks of its tasks, a choice of the user for the end of this
+run, and a path outside the repository. If you are not sure, it goes in "This run".
+
+**At intake** (step 2 of Phase 0 of your kind file):
+
+1. Run `L profile --checkout <checkout>`.
+2. Start `run-rules.md` in your session scratchpad: the rules of this run that the request and
+   its plan documents give. Write them as lines of one section: use no `#` or `##` heading. Step
+   7 adds the rest.
+3. If `exists` is `true`, use that profile. Ask nothing about it.
+4. If `exists` is `false` and `checkoutFiles` is not empty, an earlier version of this skill wrote a
+   profile into each clone (`.claude/task-manager.md`). Make one repository profile from them in
+   your session scratchpad. Keep the lines that every later run needs. Move each line of one run
+   to `run-rules.md`. When two files give different values for one rule, keep the value of the
+   newest file, and list the difference to the user. Show the user a short summary, and ask for a
+   yes or corrections together with the intake decisions.
+5. If `exists` is `false` and `checkoutFiles` is empty, derive a profile:
    - Read `AGENTS.md`, `CLAUDE.md`, `.claude/rules/`, the README, the contribution guide, the
      package scripts and the CI workflows of the checkout.
    - Write every section of the template to a file in your session scratchpad. Write "none" in a
@@ -56,13 +83,47 @@ user data. [profile-template.md](profile-template.md) lists its sections. Find i
      the repo gives.
    - Show the user a short summary, and ask for a yes or corrections together with the intake
      decisions.
-   - After `L init`, write the file to `<run folder>/profile.md` with your own tools.
-   - Tell the user that `/task-manager setup` makes a permanent profile.
+6. After `L init`, on a yes to the profile of step 4 or 5, run `L profile --checkout <checkout>
+   --write --file <the profile> --expect none --summary "<imported from the clones | derived at
+   intake>" --run <id>`. If it refuses because the profile changed, a run in another clone wrote
+   one first: use that one, as in step 3. After an import, tell the user that the skill does not
+   read the `.claude/task-manager.md` files any more, and that the user can delete them. Do not
+   delete them yourself.
+7. After the plan documents are copied ("Copy the plan documents"), complete `run-rules.md`:
+   - Add each answer of the intake decisions that holds for this run only, for example a choice
+     for the end of the run.
+   - In each line that names a plan document, name its copy in the run folder
+     (`<run folder>/plans/main-<slug>.md`), not a path outside the repository.
 
-Give the absolute path of the profile to every agent. "The profile" in these files means that
-file. A section that says "none" means that its step does not apply: skip the step, and say so in
-the report. The hard rules below win over the profile. The profile wins over every example in
-these files.
+   Then make the run profile: `L profile --checkout <checkout> --snapshot --run <id> --run-rules
+   <run-rules.md>`. With no repository profile (`repo` is `null`, or a no to the profile of step 4
+   or 5), also give `--file <the profile of step 4 or 5>`: then the profile is for this run only.
+
+**In a later session of the run** (a resume, `add`, `changes`, `merged`), find the run profile in
+this order:
+
+1. `<run folder>/profile.md` with a "This run" section: use it.
+2. `<run folder>/profile.md` with no "This run" section: an earlier version of this skill wrote
+   it. It is the run profile of this run: use it as it is.
+3. No `<run folder>/profile.md`, and a repository profile exists: the session ended before step 7
+   of "At intake". Do step 7 now. Find the run rules in `L show` (the decisions and the request)
+   and in `<run folder>/plans/main-*.md`.
+4. Neither: an earlier version of this skill started the run. Use `<checkout>/.claude/task-manager.md`
+   if it exists, and say so in the report.
+
+When `/task-manager add` brings new rules of this run, make the full list in `run-rules.md`:
+copy the lines under "This run" of the run profile, then add the new lines. For a run profile of
+case 2, copy its lines of this run ("What goes where"). Then run `L profile --snapshot` with
+`--run-rules`. The new copy also takes the newest repository profile. A copy with no
+`--run-rules` keeps the "This run" section, and `L` refuses it in case 2, so that no run line is
+lost. In case 2 with no repository profile, also give `--file <run folder>/profile.md`.
+
+At the end of a run, "Update the repository profile" removes the lines of one run and adds the
+lessons of the run, after the user's yes.
+
+Give the absolute path of the run profile to every agent. A section that says "none" means that
+its step does not apply: skip the step, and say so in the report. The hard rules below win over
+the profile. The profile wins over every example in these files.
 
 ## The permissions of the clones
 
@@ -169,6 +230,12 @@ Rules:
    no agent starts below the reviewer. Implementers never launch review subagents.
 9. **Short reports.** Every agent reports each command as PASS or FAIL. It gives output only for a
    failure. Long reports fill your context and cause more context summaries on a long stack.
+10. **No finish before the profile update.** Before each `L run --set state=finished`, in every
+    mode and kind file, read the decisions in `L show`. Do "Update the repository profile" first
+    when no decision has the question "Repository profile", or when the latest one has the answer
+    `reopened: update again`. `L` records that answer itself when a finished run opens again,
+    because the new work can bring new lessons. The question is not in the ledger, so `nextStep`
+    alone can lose it. The user's own "Mark as finished" on the admin page is not yours to stop.
 
 ## Implementer tiers
 
@@ -213,7 +280,7 @@ before the run exists.
 |---|---|---|
 | Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions (also the permissions of the clones), a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
 | Run-level: nothing can move without the answer | A dirty tree at a resume, an empty commit after a rebase (stack run), which follow-ups to file, the merge yes (stack run) | `L ask` (no `--layer`). Ask in text, start the answer watcher (below), and stop your turn. The answer comes as a message, or from the admin page. The empty commit and the merge yes are session-only (below): their answer comes as a message, or as a confirmed answer from the admin page. |
-| In the session only, and nothing waits for it | The permissions of the clones at a resume ("The permissions of the clones") | Ask in text, and continue the loop. No `L ask`: the admin page must not answer it. Record the answer with `L decision`. |
+| In the session only, not in the ledger | The permissions of the clones at a resume ("The permissions of the clones"): no layer waits for it. The update of the repository profile at the end of a run ("Update the repository profile"): only the finish waits for it (hard rule 10). | Ask in text, and continue the loop. No `L ask`: the admin page must not answer it. Record the answer with `L decision`. |
 | Layer-level: only this layer must wait | A scope widening for this layer, a decision that its source gives to the user, an open data-loss finding at the round limit, a refused command with no safe alternative | Ask in text, park the layer, and continue with another layer. |
 
 **Ask a layer-level question in text.** Put it in your progress line to the user. Give the run id,
@@ -417,6 +484,7 @@ another folder.
 
 ```
 ~/.task-manager/runs/           ($TASK_MANAGER_RUNS changes it)
+  profiles/<repository>/      the repository profile, its history and its earlier versions (only L profile --write writes it)
   <run-id>/                   <run-id> = <YYYY-MM-DD>-<slug>, for example 2026-11-06-undo-timeline
     run.json                  the header and the layers
     events.jsonl              one line for each event
@@ -426,7 +494,7 @@ another folder.
     plans/plan-<slug>.md      the implementer plans (agents write these with their own tools)
     plans/main-<slug>.md      a copy of each plan document that the user gave (L main-plan writes these)
     reports/report-<slug>.md  the report of each report layer (agents write these with their own tools)
-    profile.md                the profile, only when the checkout has none (you write this)
+    profile.md                the run profile: the repository profile and "This run" (L profile --snapshot writes it)
     stack-original-tips.txt   the SHA records of the latest restack (the restacker writes this)
 ```
 
@@ -477,7 +545,7 @@ another folder.
 - Never put a run-folder path in a commit or a PR body. The path is local to this machine.
 - The layers of finished runs (tier, rounds, escalation) are the data to tune the tiers.
 
-**Commands for each event.** Each command except `init`, `list` and `permissions` takes `--run <id>`; the
+**Commands for each event.** Each command except `init`, `list`, `permissions` and `profile` takes `--run <id>`; the
 steps below leave it out. In each command, `--layer` takes the layer id.
 
 | Event | Command |
@@ -485,6 +553,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Start a run (the intake of your kind file) | `L init [--kind tasks] --title --checkout --request-file --layers-file` |
 | Check the plan of a run, and write nothing (`/task-manager preview`) | `L init --dry-run` with the same options. It prints the run that `init` would make, `activeRun` and `pausedRuns` for the checkout, and a token estimate from earlier runs. Only `init` takes `--dry-run`. |
 | A decision of the user at intake | `L decision --question --answer` |
+| Read the repository profile, change it after the user's yes, or make the run profile ("The profile") | `L profile --checkout <checkout>` prints `{"repo", "file", "exists", "sha", "history", "checkoutFiles", "warnings"}`. `L profile --checkout <checkout> --write --file <file> --expect <sha> --summary <text> [--run <id>]` replaces the repository profile; it refuses when the `sha` is no longer `--expect`, a "This run" section, and a session with no terminal. `L profile --checkout <checkout> --snapshot --run <id> [--run-rules <file>] [--file <profile>]` writes the run profile. `warnings` lists the lines that name an absolute path. |
 | Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "proposed", "proposedDirectories", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
@@ -541,7 +610,7 @@ session. In that session:
    `L list --checkout <absolute path of this checkout> --state active,paused`. If it gives more
    than one run, ask the user which one. If it reports a broken run folder, tell the user.
 2. **Check the checkout.** If this session's checkout is not the run's checkout, stop. Tell the
-   user which checkout owns the run. Then find the profile ("The profile").
+   user which checkout owns the run. Then find the run profile ("The profile").
 3. **Read the state.** Run `L show --run <id>`. It gives the request, the decisions, each layer
    with its column, SHAs and agent ids, the parked layers with their SHAs and answers, the open and
    the recently answered questions, the follow-ups, the last events and the next step. Then run
@@ -912,10 +981,55 @@ Both final reports contain these items:
   with `L answer` (an answer from the admin page is recorded already), and name both the filed and the declined ones. File only the ones the user
   chooses, with `gh issue create`, and with the attribution rule of hard rule 5. Record each one:
   `L followup-filed --id <follow-up id> --issue <N>`;
+- the update of the repository profile ("Update the repository profile"): its diff and the
+  question, or one line that it needs no change. While that question has no answer, do not set
+  the run to `finished`: set it to `paused` with `nextStep="Update the repository profile"`;
 - the checkout state: the branch, clean or not, and how far behind `origin/<default>`. With no
   git repository, give no checkout state, list the follow-ups only, and do not ask which ones to
   file: no issue tracker is known. No question waits then, so the run can finish;
 - the run id.
+
+### Update the repository profile
+
+At the end of a run, make the repository profile correct for the next run, in any clone. The
+run does not finish before this procedure ends: while its question has no answer, or while it
+waits for a session with a terminal, the run is `paused`, and its `nextStep` names "Update the
+repository profile", with the other step that waits if there is one (for example `"waits for the
+follow-up answer; then Update the repository profile"`). A resume whose `nextStep` names this procedure does it
+from step 1. A session with no terminal does not do it: set that `nextStep`, record
+`L event --type note --summary "the update of the repository profile waits for a session with a
+terminal"`, and end.
+
+Each end of this procedure records `L decision --question "Repository profile" --answer "<...>"`:
+a skip, no change, a yes and a no. Hard rule 10 reads that decision.
+
+1. Run `L profile --checkout <checkout>`. If `repo` is `null` or `exists` is `false`, record the
+   decision with the answer `skipped: <no origin remote | no repository profile>`, and stop.
+   Else read the file, and keep its `sha`.
+2. Write the next version to `profile-next.md` in your session scratchpad:
+   - **Remove the lines of one run.** Remove each line that holds for one run only ("What goes
+     where" in "The profile"). Each line in `warnings` names an absolute path: it is probably one.
+   - **Add the lessons.** Add one line to "Lessons" for each fact of this run that a later run, on
+     another task, needs. Find them in `L show`, and in `L show --layer <layer>` for each layer:
+     a finding that came back in more than one round or more than one layer, a command that failed
+     or that the permission system refused for a reason of the project, a check that the profile
+     did not give, a CI behaviour. Also each correction of the user that holds for the repository.
+     Give the fact and what to do, and end the line with `(<run id>)`. Do not add a fact that
+     the profile, `AGENTS.md` or `CLAUDE.md` gives already.
+   - **Correct.** Correct each line that this run proved wrong, for example a command that changed.
+   - Keep every other line as it is, also the lines that the user wrote.
+3. If `profile-next.md` is the same as the file, record the decision with the answer `no
+   change`, say so in the final report, and stop.
+4. Give the user the change as a diff (`diff -u <file> <profile-next.md>`). Ask one question in
+   text: "Update the repository profile?", with the options "Update it" (recommended) and "Do not
+   update it". Do not use `L ask`: the admin page must not answer it.
+5. On a yes, run `L profile --checkout <checkout> --write --file <profile-next.md> --expect <sha of
+   step 1> --summary "<what changed>" --run <id>`. If it refuses because the profile changed, a
+   run in another clone changed it: do step 1 again, make your change on the new text, and ask
+   again. Only after the write succeeds, record `L decision --question "Repository profile"
+   --answer "yes: <the new sha>"`.
+6. On a no, change nothing. Record `L decision --question "Repository profile" --answer "no: <one
+   line>"`, and say in the final report that the lessons stay only in this run.
 
 ## Events
 

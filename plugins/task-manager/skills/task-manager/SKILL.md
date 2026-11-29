@@ -30,7 +30,7 @@ The arguments select the mode. Read only the files of your mode, each one in ful
 | `add <run-id> <tasks>` | Add tasks to a run that is not finished | [core.md](core.md). Then, by the run: a tasks run: [independent.md](independent.md), "Add tasks to a run". A stack run: [stack.md](stack.md), "Add tasks to a stack run". Also [report-tasks.md](report-tasks.md) if the run has a report layer, or a new task is one. |
 | `changes <run-id> <task> <what>` | More changes on a task that has its outcome | [core.md](core.md). Then, by the task: a report task: [report-tasks.md](report-tasks.md), "More changes on a delivered report". A `pr` task of a tasks run: [independent.md](independent.md), "More changes on an open PR". A `pr` layer of a stack run: [stack.md](stack.md), "More changes on a layer of the stack". |
 | `merged <run-id> <task>` | The user merged a PR | [core.md](core.md). A tasks run: [independent.md](independent.md), "Cleanup after a merge". A stack run: [stack.md](stack.md), "The user merged a PR of the stack". |
-| `setup [update]` | Write the profile of this repository | [setup.md](setup.md) only |
+| `setup [update]` | Write the repository profile, which every clone of the repository reads | [setup.md](setup.md) only |
 | `admin [stop] [--port <n>] [--root <dir>]` | Start the dashboard of all runs and open it in the browser, or stop it | [admin.md](admin.md) only |
 
 ## Outcomes
@@ -160,8 +160,8 @@ issues and the outside-author issues, and say that the run would ask which issue
 In this mode:
 
 - Make no run, launch no agent, ask the user no question, and change no file of the working
-  tree. Use only ledger commands that read (`L list`, `L show`, `L permissions` with no
-  `--write`), and `L init --dry-run`, which writes nothing. Do not give `--dry-run` to another
+  tree. Use only ledger commands that read (`L list`, `L show`, `L permissions` and `L profile`
+  with no `--write` or `--snapshot`), and `L init --dry-run`, which writes nothing. Do not give `--dry-run` to another
   command: the ledger refuses it.
 - Do steps 1 to 4 of "Start a run", with its paragraph about a folder that is not a git
   repository. Then do Phase 0 of the kind file, with these changes:
@@ -169,9 +169,10 @@ In this mode:
     against `origin` needs it.
   - A tree that is not clean, and an active run for this checkout, do not stop you. Record each
     one as a blocker.
-  - With no profile, derive the rules as "The profile" in `core.md` says, but keep them in your
-    session scratchpad: write no `profile.md`. The yes to the derived profile is a question that
-    the run would ask, not a blocker.
+  - Read the repository profile with `L profile --checkout <checkout>`. With none, import or
+    derive the rules as "The profile" in `core.md` says, but keep them in your session
+    scratchpad: no `L profile --write` and no `--snapshot`. The yes to that profile is a question
+    that the run would ask, not a blocker.
   - A stack run: do the check for native GitHub stacks, which only reads. Its result is a
     decision that the run would record.
   - Find the source of each task, do the shared-code check, and give each task its tier.

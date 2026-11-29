@@ -131,6 +131,9 @@ export const PLAN_PATH = /^plans\/[a-z0-9-]+\.md$/;
 export const REPORT_PATH = /^reports\/report-[a-z0-9-]+\.md$/;
 export class LedgerError extends Error {}
 
+/** The decision that records the end of "Update the repository profile" in core.md. */
+export const PROFILE_DECISION = 'Repository profile';
+
 function fail(message) {
   throw new LedgerError(message);
 }
@@ -226,8 +229,8 @@ function processRuns(pid) {
  * the PID of its process. A lock whose process no longer runs, or that is older than
  * LOCK_STALE_MS, is left from a crash and is removed.
  */
-function withLock(dir, fn) {
-  if (!existsSync(path.join(dir, 'run.json'))) fail(`no run ${path.basename(dir)}`);
+function withLock(dir, fn, { needsRun = true } = {}) {
+  if (needsRun && !existsSync(path.join(dir, 'run.json'))) fail(`no run ${path.basename(dir)}`);
   const lock = path.join(dir, '.lock');
   const start = Date.now();
   let fd;
@@ -266,6 +269,18 @@ function withLock(dir, fn) {
     closeSync(fd);
     rmSync(lock, { force: true });
   }
+}
+
+/** Run `fn` under the lock of a folder that is not a run folder, for example a repository profile. */
+export function withFolderLock(dir, fn) {
+  mkdirSync(dir, { recursive: true });
+  return withLock(dir, fn, { needsRun: false });
+}
+
+/** Run `fn(dir)` under the lock of a run, for a module that writes one file of the run folder. */
+export function withRunLock(root, runId, fn) {
+  const dir = runDir(root, runId);
+  return withLock(dir, () => fn(dir));
 }
 
 /** Wrap a command `(root, runId, ...args)` so that it runs under the run's lock. */
@@ -1055,6 +1070,12 @@ function setRunUnlocked(root, runId, pairs, summary) {
     run.archived = false;
     changes.push('archived=false');
   }
+  if (before === 'finished' && run.state !== 'finished') {
+    // A reopen brings new work, and new lessons: the profile update of the earlier finish no
+    // longer covers the run (hard rule 10 in core.md reads the latest of these decisions).
+    run.decisions.push({ question: PROFILE_DECISION, answer: 'reopened: update again' });
+    changes.push(`decision "${PROFILE_DECISION}" = reopened`);
+  }
   saveRun(dir, run);
   addEvent(dir, {
     type: before !== run.state ? 'state' : 'run_update',
@@ -1762,8 +1783,9 @@ export function readResumeConfig(root) {
  * The permissions of a started session, as a settings text for the program. With no terminal the
  * session cannot ask, so it gets exactly what the run needs outside its checkout: it reads the
  * skill files and its own run folder, and it writes plans and reports. It must never edit the
- * skill (the ledger runs from there with no permission check) or the settings file of the runs
- * root (a command in it runs in a shell). The deny rules hold also when the user's arguments
+ * skill (the ledger runs from there with no permission check), the settings file of the runs
+ * root (a command in it runs in a shell), or a repository profile (it gives the rules of every
+ * later run, and only the user approves a change). The deny rules hold also when the user's arguments
  * permit more.
  */
 export function sessionSettings(root, runId) {
@@ -1772,7 +1794,7 @@ export function sessionSettings(root, runId) {
   return JSON.stringify({
     permissions: {
       allow: [`Read(${at(SKILL_DIR)}/**)`, `Read(${run}/**)`, `Edit(${run}/plans/**)`, `Edit(${run}/reports/**)`],
-      deny: [`Edit(${at(SKILL_DIR)}/**)`, `Edit(${at(root, 'config.json')})`, `Edit(${run}/run.json)`, `Edit(${run}/*.jsonl)`, `Edit(${run}/session.json)`],
+      deny: [`Edit(${at(SKILL_DIR)}/**)`, `Edit(${at(root, 'config.json')})`, `Edit(${at(root, 'profiles')}/**)`, `Edit(${run}/run.json)`, `Edit(${run}/*.jsonl)`, `Edit(${run}/session.json)`],
     },
   });
 }
