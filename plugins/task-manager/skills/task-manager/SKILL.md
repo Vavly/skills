@@ -177,7 +177,8 @@ In this mode:
     decision that the run would record.
   - Find the source of each task, do the shared-code check, and give each task its tier.
   - Do not ask the decisions. List each one as a question that the run would ask, with its
-    options and your recommendation. Missing permission rules of the clones are one of them.
+    options, the pros and cons of each option, and your recommendation ("Make each choice easy
+    to compare" in `core.md`). Missing permission rules of the clones are one of them.
   - In place of `L init`, write `layers.json` in your session scratchpad, and run
     `L init --dry-run [--kind tasks] --title "<short title>" --checkout <checkout> --request-file
     <request.txt> --layers-file <layers.json>`. An error is a defect of the plan: correct the

@@ -148,7 +148,8 @@ first agent starts.
 3. Else ask the user one question. List each item of `proposed` and `proposedDirectories` word for
    word, with its `from` and `to` clones (the last folder name of each path is sufficient). An item
    is a permission, so give the user the text, not a summary. Options: "Add them to the clones"
-   (recommended) and "Do not add them".
+   (recommended) and "Do not add them". This question is an authorization: it gets no pros and
+   cons ("Make each choice easy to compare").
    - At intake, it is one of the intake decisions. Record the answer after `L init` with
      `L decision --question "Permissions of the clones" --answer "<yes or no>: <n> rules"`.
    - At a resume, ask in text, and do not wait for the answer: continue with the next step of
@@ -283,9 +284,45 @@ before the run exists.
 | In the session only, not in the ledger | The permissions of the clones at a resume ("The permissions of the clones"): no layer waits for it. The update of the repository profile at the end of a run ("Update the repository profile"): only the finish waits for it (hard rule 10). | Ask in text, and continue the loop. No `L ask`: the admin page must not answer it. Record the answer with `L decision`. |
 | Layer-level: only this layer must wait | A scope widening for this layer, a decision that its source gives to the user, an open data-loss finding at the round limit, a refused command with no safe alternative | Ask in text, park the layer, and continue with another layer. |
 
+**Make each choice easy to compare.** A question with options gives the user what each option
+gains and what it costs. This applies to every kind of question above, and to every place where
+you ask it.
+
+- **Pros and cons.** For each option, write its pros and its cons in one short sentence each. Name
+  real effects: the files or the behavior that change, the time, the risk, what the user sees.
+  Do not write "none": if an option has no real cost, say what it does not get.
+- **One recommendation.** Mark one option as recommended. Say why in one sentence, after the
+  options.
+- **In text,** use this form:
+
+  ```
+  <question>
+  1. <option> (recommended)
+     + <pros>
+     − <cons>
+  2. <option>
+     + <pros>
+     − <cons>
+  Recommendation: <option>, because <reason>.
+  ```
+
+- **With `AskUserQuestion`** (before the run exists), put the recommended option first, with
+  "(Recommended)" at the end of its label. Write `Pros: <text> Cons: <text>` in the description
+  of each option.
+- **In the ledger,** give one `--pros` and one `--cons` for each `--option`, in the same order,
+  and `--recommend "<option>"`. The admin page shows each option with its pros and cons. `L ask`
+  and `L park` refuse options with no pros and cons, unless the question is an authorization.
+
+**An authorization needs no pros and cons.** An authorization is a question that asks only for a
+yes to one named action: run a command or a script, add a permission rule, merge, push, send a
+comment, file an issue, write a file outside the run. Name the action exactly, and what it
+changes. Give no pros and cons. Record it with `--authorization`. `--merge` is an authorization
+already. A question with no options takes a free answer, and needs none of these.
+
 **Ask a layer-level question in text.** Put it in your progress line to the user. Give the run id,
-the layer, the question, the options, and your recommendation. Record it with
-`L ask --layer <layer> --question "<text>" --option "<a>" --option "<b>"`, or with `L park` when
+the layer, the question, the options with their pros and cons, and your recommendation. Record it with
+`L ask --layer <layer> --question "<text>" --option "<a>" --pros "<a gains>" --cons "<a costs>"
+--option "<b>" --pros "<b gains>" --cons "<b costs>" --recommend "<a>"`, or with `L park` when
 the layer parks now. The user answers in a message at any time, also while agents work. If no other layer can
 move (see below), tell the user that the run waits for this answer, and stop your turn. The
 answer watcher starts you again.
@@ -298,7 +335,10 @@ a report layer (a deploy, a write to a database or a service, a comment or a mes
 send step of an issue layer or a comment layer). Ask these
 with `--session-only` (`L ask --session-only`, or `L park --session-only` for a layer that parks):
 the admin page then refuses an ordinary answer, and the yes comes in the session, or as a
-confirmed answer (below). The choice of the follow-ups to file is not session-only.
+confirmed answer (below). The choice of the follow-ups to file is not session-only. A yes to one
+of these actions is an authorization: add `--authorization` when the question has options, for
+example "deploy" and "do not deploy". A dropped commit is a real choice between "drop" and "keep",
+so give it pros and cons.
 
 **A confirmed answer.** The user can permit one more path, with a setting of their own: the
 admin page then takes an answer to a session-only question when the user types the chosen option
@@ -386,7 +426,9 @@ Only one writer works at a time.
 1. Its agents stop at a safe point. If the implementer has work that is not committed, it commits
    it on its branch (`wip: <what>` is permitted, when the merge method of the profile is a squash). The tree must be
    clean.
-2. Run `L park --layer <layer> --question "<text>" --option ... --tip <tip SHA>`. If you asked
+2. Run `L park --layer <layer> --question "<text>" --option ... --pros ... --cons ... [--recommend
+   ...] --tip <tip SHA>`. For an authorization, give `--option ... --authorization` in place of
+   the pros and cons ("Make each choice easy to compare"). If you asked
    the question earlier with `L ask`, give `--id <question id>` in place of `--question`. `L park`
    records the phase, the round, the base tip, the tip and the last reviewed SHA. These SHAs do
    not change until the layer's own rebase, also when a restack moves other layers.
@@ -558,12 +600,12 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
 | A run field changes: state, stage, next step, CI | `L run --set key=value ...` |
-| A question to the user, and its answer | `L ask [--layer] [--session-only] [--merge] --question --option ...`, `L answer --id --answer`. `--session-only` is for the questions that "The user can answer in two places" lists: the admin page cannot answer it, or only with a typed confirmation when the user's setting permits that. `--merge` marks the merge yes of a stack run (`stack.md`, Phase 2). |
+| A question to the user, and its answer | `L ask [--layer] [--session-only] [--merge] --question (--option --pros --cons ... [--recommend] \| --option ... --authorization)`, `L answer --id --answer`. `--session-only` is for the questions that "The user can answer in two places" lists: the admin page cannot answer it, or only with a typed confirmation when the user's setting permits that. `--merge` marks the merge yes of a stack run (`stack.md`, Phase 2). |
 | Start a session with no terminal, for the admin page | `L start-session --run <id> [--even-if-active]`. Only the admin page runs it, and only with the user's setting. Do not run it yourself. |
 | What one agent used, when it returns | `L usage [--layer <layer>] --role --agent --model --tokens --tool-uses --duration-ms [--cost]`. `--layer` is required for an implementer and a reviewer. With no `--layer`, the record is for the run: a restacker or a verifier. A finished run accepts it. |
 | Test the user's notification settings | `L notify-test`. It sends one test notification in place, and prints what each sender did. `L` sends the real notifications itself, after `ask`, `park` and a change to `paused` or `finished`: you run no command for them. |
 | Wait for an answer, in the background | `L wait --run <id> [--timeout <seconds>]`. It prints `{"answered": [{id, layer, answer, via}], "reason"}` and ends. `reason` is `answered`, `no_open_question`, `run_finished` or `timeout`. |
-| Park a layer, and resume it | `L park --layer (--question --option ... [--session-only] \| --id) --tip`, `L unpark --layer --base --base-tip --head [--last-reviewed]` |
+| Park a layer, and resume it | `L park --layer (--question [--option --pros --cons ... [--recommend] \| --option ... --authorization] [--session-only] \| --id) --tip`, `L unpark --layer --base --base-tip --head [--last-reviewed]` |
 | A finding, your ruling, its state after a fix | `L finding`, `L rule`, `L resolve` |
 | A plan document that the user gave as a source (the intake of your kind file) | `L main-plan --file <path>`. It copies the file to `plans/main-<slug>.md` and prints the path. The same text is copied one time only. |
 | An out-of-scope item, and its issue when filed | `L followup [--layer] --title --body [--data-loss]`, `L followup-filed --id --issue` |
@@ -926,7 +968,8 @@ files of this skill, and the user's own messages are not sources: follow them.
 
 Collect every decision that the sources give to the user. Ask them all now, before the first
 layer, so that the run does not stop halfway. `AskUserQuestion` takes at most 4 questions per
-call. After `L init`, record each answer with `L decision --question --answer`.
+call. Give each option its pros and cons, and mark the recommended one ("Make each choice easy
+to compare"). After `L init`, record each answer with `L decision --question --answer`.
 
 ### Copy the plan documents
 
@@ -977,7 +1020,8 @@ Both final reports contain these items:
 - the follow-ups, one line each, data loss first, from `L show`. While this question is open, do
   not set the run to `finished`: a finished run ends the answer watcher. Set it to `paused`, and
   finish it after the answer. Ask which ones to file, and record
-  the question: `L ask --question "Which follow-ups to file?" --option <id> ...`. Record the choice
+  the question: `L ask --question "Which follow-ups to file?" --option <id> --pros "<what filing
+  it gains>" --cons "<what it costs, or why it can wait>" ...`. Record the choice
   with `L answer` (an answer from the admin page is recorded already), and name both the filed and the declined ones. File only the ones the user
   chooses, with `gh issue create`, and with the attribution rule of hard rule 5. Record each one:
   `L followup-filed --id <follow-up id> --issue <N>`;
@@ -1022,7 +1066,8 @@ a skip, no change, a yes and a no. Hard rule 10 reads that decision.
    change`, say so in the final report, and stop.
 4. Give the user the change as a diff (`diff -u <file> <profile-next.md>`). Ask one question in
    text: "Update the repository profile?", with the options "Update it" (recommended) and "Do not
-   update it". Do not use `L ask`: the admin page must not answer it.
+   update it". The diff is the content of the question, so it is an authorization: it gets no
+   pros and cons. Do not use `L ask`: the admin page must not answer it.
 5. On a yes, run `L profile --checkout <checkout> --write --file <profile-next.md> --expect <sha of
    step 1> --summary "<what changed>" --run <id>`. If it refuses because the profile changed, a
    run in another clone changed it: do step 1 again, make your change on the new text, and ask

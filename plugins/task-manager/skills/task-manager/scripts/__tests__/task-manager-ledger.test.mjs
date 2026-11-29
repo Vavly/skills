@@ -139,7 +139,7 @@ test('5. each mutating command appends exactly one event with an ISO time', () =
     ['run', '--run', id, '--set', 'stage=layers'],
     ['decision', '--run', id, '--question', 'keep key?', '--answer', 'migrate'],
     ['event', '--run', id, '--type', 'note', '--summary', 'hello'],
-    ['ask', '--run', id, '--question', 'which?', '--option', 'a', '--option', 'b'],
+    ['ask', '--run', id, '--question', 'which?', '--option', 'a', '--option', 'b', '--pros', 'pa', '--pros', 'pb', '--cons', 'ca', '--cons', 'cb'],
     ['answer', '--run', id, '--id', 'q1', '--answer', 'a'],
     ['finding', '--run', id, '--layer', 'l1', '--round', '1', '--severity', 'blocker', '--file', 'src/a.ts', '--line', '3', '--defect', 'd', '--expected-fix', 'x'],
     ['rule', '--run', id, '--layer', 'l1', '--id', 'l1-f1', '--ruling', 'relay'],
@@ -265,10 +265,10 @@ test('12. show prints the open questions and the last 5 events', () => {
   const root = tempRoot();
   const id = newRun(root);
   for (let i = 1; i <= 7; i += 1) cli(root, 'event', '--run', id, '--type', 'note', '--summary', `note ${i}`);
-  ask(root, id, { layer: 'l2', question: 'scope?', options: ['add', 'skip'] });
+  ask(root, id, { layer: 'l2', question: 'scope?', options: ['add', 'skip'], pros: ['complete', 'small'], cons: ['larger', 'gap'] });
   setRun(root, id, [['nextStep', 'start l1 at step A']]);
   const text = show(root, id);
-  assert.match(text, /q1 \(l2\): scope\? \[add \| skip\]/);
+  assert.match(text, /q1 \(l2\): scope\?\n {4}- add\n {6}pros: complete\n {6}cons: larger\n {4}- skip\n {6}pros: small\n {6}cons: gap/);
   const eventLines = text.split('last events:\n')[1].split('\nnext step:')[0].split('\n');
   assert.equal(eventLines.length, 5);
   assert.doesNotMatch(text, /note 4/);
@@ -305,7 +305,7 @@ test('16. park sets parked and an open question; a queued or PR layer cannot par
   const root = tempRoot();
   const id = newRun(root);
   setLayer(root, id, 'l1', [['phase', 'review'], ['round', '2'], ['baseTip', 'base1'], ['lastReviewed', 'rev1']]);
-  const { id: qid } = park(root, id, 'l1', { question: 'widen scope?', options: ['yes', 'no'], tip: 'tip1' });
+  const { id: qid } = park(root, id, 'l1', { question: 'widen scope?', options: ['yes', 'no'], pros: ['complete', 'small'], cons: ['larger', 'gap'], tip: 'tip1' });
   const l1 = readRun(root, id).layers.find((l) => l.id === 'l1');
   assert.deepEqual(l1.parked, { question: qid, phase: 'review', round: 2, baseTip: 'base1', tip: 'tip1', lastReviewed: 'rev1' });
   assert.equal(l1.column, 'needs_input');
@@ -786,7 +786,7 @@ test('G26. a finished run refuses every write, except a reopen, a merge of an op
   phase(root, id, 'l2', 'implementing');
   const { id: f1 } = addFinding(root, id, 'l2', { round: 1, severity: 'nit', file: 'a', defect: 'd' });
   cli(root, 'followup', '--run', id, '--layer', 'l1', '--title', 't', '--body', 'b');
-  const { id: q1 } = ask(root, id, { layer: 'l2', question: 'still open?', options: ['a', 'b'] });
+  const { id: q1 } = ask(root, id, { layer: 'l2', question: 'still open?', options: ['a', 'b'], pros: ['pa', 'pb'], cons: ['ca', 'cb'] });
   setRun(root, id, [['state', 'finished']]);
   const dir = path.join(root, id);
   const before = snapshot(dir);
@@ -938,7 +938,7 @@ test('T7. a parked task does not block the next task', () => {
   const root = tempRoot();
   const id = newTasksRun(root, 3);
   phase(root, id, 'l1', 'implementing');
-  park(root, id, 'l1', { question: 'Widen the scope?', options: ['yes', 'no'], tip: 'abc' });
+  park(root, id, 'l1', { question: 'Widen the scope?', options: ['yes', 'no'], pros: ['complete', 'small'], cons: ['larger', 'gap'], tip: 'abc' });
   assert.equal(nextLayer(readRun(root, id).run), 'l2');
   phase(root, id, 'l2', 'implementing');
   phase(root, id, 'l2', 'pr_open');
@@ -1119,7 +1119,7 @@ test('O4. a run made before the outcome key existed reads as pr layers', () => {
 test('A1. an answer records where it came from; a session-only question refuses the admin page', () => {
   const root = tempRoot();
   const id = newRun(root);
-  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--layer', 'l1', '--question', 'Per chapter or per window?', '--option', 'Per chapter', '--option', 'Per window').stdout).id;
+  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--layer', 'l1', '--question', 'Per chapter or per window?', '--option', 'Per chapter', '--option', 'Per window', '--pros', 'Each chapter keeps its place', '--pros', 'Simple', '--cons', 'A migration', '--cons', 'A chapter change loses the place').stdout).id;
   const merge = JSON.parse(cli(root, 'ask', '--run', id, '--question', 'Merge the stack?', '--session-only').stdout).id;
   assert.match(cli(root, 'show', '--run', id).stdout, new RegExp(`${merge} \\(run\\) \\[session only\\]: Merge the stack\\?`));
 
@@ -1147,7 +1147,7 @@ test('A2. wait ends when an open question gets an answer, and says which one', a
   // No open question: it ends at once.
   assert.deepEqual(await waitForAnswer(root, id, { pollMs: 5 }), { answered: [], reason: 'no_open_question' });
 
-  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--layer', 'l2', '--question', 'A or B?', '--option', 'A', '--option', 'B').stdout).id;
+  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--layer', 'l2', '--question', 'A or B?', '--option', 'A', '--option', 'B', '--pros', 'pa', '--pros', 'pb', '--cons', 'ca', '--cons', 'cb').stdout).id;
   // Still open: it waits, then the timeout ends it.
   assert.deepEqual(await waitForAnswer(root, id, { pollMs: 5, timeoutMs: 30 }), { answered: [], reason: 'timeout' });
 
@@ -1721,7 +1721,7 @@ test('K1. a session-only question takes a page answer only with the user setting
   const { waitForAnswer } = await import('../lib/task-manager-core.mjs');
   const root = tempRoot();
   const id = newRun(root);
-  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge the stack?', '--option', '#504', '--option', '#506').stdout).id;
+  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge the stack?', '--option', '#504', '--option', '#506', '--authorization').stdout).id;
   const page = (...args) => cli(root, 'answer', '--run', id, '--id', q1, '--via', 'dashboard', ...args);
   // Off by default, also with the right confirmation.
   assert.match(page('--answer', '#506', '--confirm', '#506').stderr, /takes an answer in the session only/);
@@ -1789,12 +1789,12 @@ test('K3. [review] an option is a text that the user can type again: not empty, 
   const id = newRun(root);
   writeFileSync(path.join(root, 'config.json'), JSON.stringify({ answers: { confirmOnPage: true } }));
   for (const bad of ['', '   ']) {
-    const out = cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge?', `--option=${bad}`, '--option', 'b');
+    const out = cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge?', `--option=${bad}`, '--option', 'b', '--authorization');
     assert.equal(out.code, 1);
     assert.match(out.stderr, /option is required/);
   }
   assert.equal(readRun(root, id).questions.length, 0);
-  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge?', '--option', ' #506 ').stdout).id;
+  const q1 = JSON.parse(cli(root, 'ask', '--run', id, '--session-only', '--question', 'Merge?', '--option', ' #506 ', '--authorization').stdout).id;
   assert.deepEqual(readRun(root, id).questions[0].options, ['#506']);
   assert.equal(cli(root, 'answer', '--run', id, '--id', q1, '--via', 'dashboard', '--answer', '#506', '--confirm', '#506').code, 0);
 });
@@ -2008,7 +2008,7 @@ test('E3. [review] the send step of an issue layer: park on a session-only quest
     writeFileSync(path.join(root, id, 'reports', 'report-triage.md'), 'report');
     assert.equal(set('phase=implementing').code, 0);
     assert.equal(set('phase=review', 'round=1', 'report=reports/report-triage.md').code, 0);
-    const q1 = JSON.parse(cli(root, 'park', '--run', id, '--layer', 'l1', '--session-only', '--question', 'File 2 issues in o/r?', '--option', 'send', '--option', 'do not send', '--tip', tip).stdout).id;
+    const q1 = JSON.parse(cli(root, 'park', '--run', id, '--layer', 'l1', '--session-only', '--question', 'File 2 issues in o/r?', '--option', 'send', '--option', 'do not send', '--authorization', '--tip', tip).stdout).id;
     // The page cannot answer it with no setting, and a parked layer cannot be delivered.
     assert.equal(cli(root, 'answer', '--run', id, '--id', q1, '--answer', 'send', '--via', 'dashboard').code, 1);
     assert.match(set('delivery=#1', 'phase=delivered').stderr, /l1 is parked: unpark it before phase=delivered/);
@@ -2271,7 +2271,7 @@ test('AD2. add on a stack run at the finish goes back to the layers stage, clear
   setRun(root, id, [['stage', 'ci'], ['ciPr', '12'], ['ciResult', 'pass'], ['stack', '7']]);
   setRun(root, id, [['stage', 'finish'], ['state', 'paused']]);
   const merge = ask(root, id, { question: 'Merge the stack? Which PR is the top?', options: ['#12'], sessionOnly: true, merge: true }).id;
-  const followups = ask(root, id, { question: 'Which follow-ups to file?', options: ['fu1', 'none'] }).id;
+  const followups = ask(root, id, { question: 'Which follow-ups to file?', options: ['fu1', 'none'], pros: ['The defect gets an owner', 'No new issue'], cons: ['One more issue to triage', 'The defect can be forgotten'] }).id;
   const layerQuestion = ask(root, id, { layer: 'l2', question: 'Keep the old name?', sessionOnly: true }).id;
   const result = addLayers(root, id, layers(1));
   assert.deepEqual(result, { run: id, added: ['l3'], stage: 'layers', withdrawn: [merge] });
@@ -2482,4 +2482,62 @@ test('WR1. [real run] ask, park and next say when no answer watcher runs, and on
   assert.match(watchHint(other, closed, {}).watch, /No answer watcher/);
   setRun(other, closed, [['state', 'finished']]);
   assert.deepEqual(watchHint(other, closed, {}), {});
+});
+
+test('PC1. a question with options needs the pros and cons of each option, unless it is an authorization', () => {
+  const root = tempRoot();
+  const id = newRun(root, 2);
+  const err = (...args) => cli(root, ...args).stderr;
+  const ask = ['ask', '--run', id, '--question', 'A or B?', '--option', 'A', '--option', 'B'];
+  // No pros and cons: refused, and the error names the way out.
+  assert.match(err(...ask), /each --option needs a --pros and a --cons.*--authorization/);
+  // Only the pros: refused.
+  assert.match(err(...ask, '--pros', 'pa', '--pros', 'pb'), /each --option needs a --pros and a --cons/);
+  // A count that is not the count of the options: refused.
+  assert.match(err(...ask, '--pros', 'pa', '--cons', 'ca', '--cons', 'cb'), /one --pros for each --option.*2 option\(s\), 1 --pros/);
+  // An empty pros: refused.
+  assert.match(err(...ask, '--pros', ' ', '--pros', 'pb', '--cons', 'ca', '--cons', 'cb'), /pros is required/);
+  // A recommendation that is not an option: refused.
+  assert.match(err(...ask, '--pros', 'pa', '--pros', 'pb', '--cons', 'ca', '--cons', 'cb', '--recommend', 'C'), /--recommend must be one of the options/);
+  // An authorization with pros and cons: refused, because it has no choice to compare.
+  assert.match(err(...ask, '--authorization', '--pros', 'pa', '--pros', 'pb', '--cons', 'ca', '--cons', 'cb'), /--authorization asks only for a yes.*give no --pros and no --cons/);
+  // Pros with no options: refused.
+  assert.match(err('ask', '--run', id, '--question', 'Free?', '--pros', 'p', '--cons', 'c'), /0 option\(s\), 1 --pros/);
+  // Nothing was recorded by the refused calls.
+  assert.equal(readRun(root, id).openQuestions.length, 0);
+
+  const good = JSON.parse(cli(root, ...ask, '--pros', 'fast', '--pros', 'safe', '--cons', 'risky', '--cons', 'slow', '--recommend', 'B').stdout).id;
+  const auth = JSON.parse(cli(root, 'ask', '--run', id, '--question', 'Run npm run db:reset?', '--option', 'Run it', '--option', 'Do not run it', '--authorization').stdout).id;
+  const free = JSON.parse(cli(root, 'ask', '--run', id, '--question', 'What name?').stdout).id;
+  const qs = Object.fromEntries(readRun(root, id).openQuestions.map((q) => [q.id, q]));
+  assert.deepEqual(qs[good].tradeoffs, [{ pros: 'fast', cons: 'risky' }, { pros: 'safe', cons: 'slow' }]);
+  assert.equal(qs[good].recommended, 'B');
+  assert.equal(qs[good].authorization, false);
+  assert.equal(qs[auth].tradeoffs, null);
+  assert.equal(qs[auth].authorization, true);
+  assert.deepEqual(qs[free].options, []);
+
+  // show gives each option with its pros and cons, and marks the recommended one and the authorization.
+  const text = cli(root, 'show', '--run', id).stdout;
+  assert.match(text, /A or B\?\n {4}- A\n {6}pros: fast\n {6}cons: risky\n {4}- B \(recommended\)\n {6}pros: safe\n {6}cons: slow/);
+  assert.match(text, /\[authorization\]: Run npm run db:reset\? \[Run it \| Do not run it\]/);
+});
+
+test('PC2. park takes the same pros and cons; --id takes none; the merge yes is an authorization', () => {
+  const root = tempRoot();
+  const id = newRun(root, 2);
+  phase(root, id, 'l1', 'implementing');
+  const tip = 'a'.repeat(40);
+  const err = (...args) => cli(root, ...args).stderr;
+  assert.match(err('park', '--run', id, '--layer', 'l1', '--question', 'Lib or own code?', '--option', 'lib', '--option', 'own', '--tip', tip), /each --option needs a --pros and a --cons/);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').parked, null);
+  const { id: qid } = JSON.parse(cli(root, 'ask', '--run', id, '--layer', 'l1', '--question', 'Widen?', '--option', 'yes', '--option', 'no', '--pros', 'complete', '--pros', 'small', '--cons', 'larger', '--cons', 'gap').stdout);
+  assert.match(err('park', '--run', id, '--layer', 'l1', '--id', qid, '--recommend', 'yes', '--tip', tip), /--id parks on a question that has its options/);
+  JSON.parse(cli(root, 'park', '--run', id, '--layer', 'l1', '--id', qid, '--tip', tip).stdout);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').parked.question, qid);
+
+  const stack = tempRoot();
+  const sid = newRun(stack, 1);
+  const merge = JSON.parse(cli(stack, 'ask', '--run', sid, '--session-only', '--merge', '--question', 'Merge the stack?', '--option', '#12').stdout).id;
+  assert.equal(readRun(stack, sid).openQuestions.find((q) => q.id === merge).authorization, true);
 });
