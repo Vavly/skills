@@ -1504,6 +1504,7 @@ test('X1. start-session starts the program in the checkout with the resume promp
     // The session can never edit the ledger code or the settings file: both run with no permission check.
     assert.equal(permissions.deny.includes(`Edit(/${skill}/**)`), true);
     assert.equal(permissions.deny.includes(`Edit(/${root}/config.json)`), true);
+    assert.equal(permissions.deny.includes(`Edit(/${root}/profiles/**)`), true);
     assert.equal(seen.args.includes('--add-dir'), false);
     assert.equal(realpathSync(seen.cwd), realpathSync(checkout));
     assert.equal(seen.env.TASK_MANAGER_RUNS, root);

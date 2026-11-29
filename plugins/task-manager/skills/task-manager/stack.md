@@ -45,9 +45,9 @@ and two or more PRs are open:
    decisions: `L decision --question "GitHub stacks" --answer "no GitHub stacks: <error>"`.
    For a new run (not a resume), check the permissions of the clones ("The permissions of the
    clones" in `core.md`). A resume does the check in its own step 4.
-2. Find the profile ("The profile" in `core.md`). If the checkout has none, make one now, and
-   ask the user to confirm it in step 5. Then find the source of record for each task ("Find the
-   source of record" in `core.md`).
+2. Find the profile: do steps 1 to 5 of "At intake" in "The profile" in `core.md`. If you import
+   or derive a profile, ask the user to confirm it in step 5. Then find the source of record for
+   each task ("Find the source of record" in `core.md`).
 3. Set the stack order. Use the user's order, but put a task after any task whose code it uses.
    Example: a task that raises a toast goes above the task that changes the toast module.
    `L init` gives the layers the ids `l1` to `ln` in this order. For each layer, list the earlier
@@ -57,7 +57,7 @@ and two or more PRs are open:
 4. Give each layer its tier (see "Implementer tiers"), from the source of record and the code
    that it touches.
 5. Ask every decision now ("Ask the decisions at intake" in `core.md`). A profile that you
-   made in step 2 is one of them. So is the question about the permissions of the clones, when
+   imported or derived in step 2 is one of them. So is the question about the permissions of the clones, when
    `proposed` or `proposedDirectories` of step 1 is not empty. On its yes, run
    `L permissions --checkout <checkout> --write` now, before an agent starts.
 6. Make the run. Write two files in your session scratchpad: `request.txt` with the user's request
@@ -71,9 +71,9 @@ and two or more PRs are open:
    the run folder: use it, word for word, for `<run folder>` in every step and prompt. Then run
    `L run --run <id> --set stage=layers --set nextStep="Phase 1 step A for <first layer>"`. The
    run folder is your memory after a context summary, and the only state that a new session can
-   see. Then record the decisions of step 5, write a profile that you made to
-   `<run folder>/profile.md`, and copy the plan documents ("Copy the plan documents" in
-   `core.md`). If the profile permits report tasks in parallel, record the limit ("Report layers
+   see. Then record the decisions of step 5, copy the plan documents ("Copy the plan documents"
+   in `core.md`), and do steps 6 and 7 of "At intake" in "The profile" in `core.md` (the
+   repository profile after a yes, then the run profile). If the profile permits report tasks in parallel, record the limit ("Report layers
    in parallel" in `report-tasks.md`).
 7. Tell the user the run id, the stack order, the tier of each layer, the decisions you recorded,
    and that the layers run one at a time, or which report layers can work in a group. Say that `/task-manager resume <run-id>` continues the
@@ -115,9 +115,10 @@ Go to Phase 2 only when no layer is parked, and no layer waits for an answer bef
    - the items of "Report the follow-ups and the checkout" in `core.md`.
 
    Then run `L run --set stage=finish --set state=finished --set nextStep=null`, unless merges
-   and restacks are still to come, or the follow-up question is open. With only the follow-up
-   question open, run `L run --set state=paused --set stage=finish --set nextStep="waits for the
-   follow-up answer"`, and finish the run after the answer. With merges still to come, run `L run --set state=paused --set stage=finish
+   and restacks are still to come, or the follow-up question or the question of "Update the
+   repository profile" is open. With only these questions open, run `L run --set state=paused
+   --set stage=finish --set nextStep="waits for the follow-up answer"` (or `nextStep="Update the
+   repository profile"`), and finish the run after the answers. With merges still to come, run `L run --set state=paused --set stage=finish
    --set nextStep="<the next step>"`, and record the merge question that waits:
    `L ask --session-only --merge --question "Merge the stack? Which PR is the top?" --option "<top PR>"`.
    `--merge` marks the merge yes: `L add` withdraws it when new layers change the top.
@@ -319,7 +320,8 @@ the run. The new layers go on the top of the stack: do not start a second run fo
      than the merge yes (for example the unstack after a closed PR). A merge yes with no `--merge`
      mark also blocks `L add`. Never answer it to get past the refusal: give
      `--withdraw <question id>` to `L add` in step 3, and `L add` withdraws it.
-2. Do Phase 0 steps 2 to 4 for the new tasks only: the profile, the source of record of each
+2. Do Phase 0 steps 2 to 4 for the new tasks only: the run profile (new rules of this run: a new
+   `L profile --snapshot`, as "The profile" in `core.md` says), the source of record of each
    new task, the stack order of the new tasks (step 3), and the tier of each new task. Give each
    new task its outcome ("Outcomes" in `SKILL.md`). Then ask the user for a yes, in text, with the new tasks, their
    outcome and their tier. The run exists, so this is a run-level question: record it with

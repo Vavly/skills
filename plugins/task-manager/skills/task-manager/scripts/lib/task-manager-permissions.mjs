@@ -160,7 +160,7 @@ function writeBlock(dir, local) {
 }
 
 /** The clones of `checkout`, the checkout first, each with every spelling of its path that a run used. */
-function findClones(root, anchor, extra, warnings) {
+export function findClones(root, anchor, extra, warnings) {
   const candidates = [anchor];
   for (const run of listRuns(root).runs) {
     if (typeof run.checkout === 'string' && path.isAbsolute(run.checkout)) candidates.push(path.resolve(run.checkout));

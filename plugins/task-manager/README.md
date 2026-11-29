@@ -102,14 +102,31 @@ it counts the workers and the reviewers only. Read it as an order of size, not a
 ## The profile
 
 The skill holds no project rule. The commands, the checks, the CI start, the review skill, the PR
-rules and the high-risk areas of a project come from one file in its repository:
-`.claude/task-manager.md`. The sections are in
-[profile-template.md](skills/task-manager/profile-template.md).
+rules, the high-risk areas and the lessons of earlier runs come from the **repository profile**.
+The sections are in [profile-template.md](skills/task-manager/profile-template.md).
 
-- Run `/task-manager setup` one time in each repository. It reads `AGENTS.md`, `CLAUDE.md`, the
-  package scripts and the CI workflows, asks you what it cannot find, and writes the file.
-- With no profile, a run still works. The orchestrator derives the rules at intake, asks you to
-  confirm them, and keeps them in the run folder for that run only.
+- The repository profile is in the runs folder, at `profiles/<repository>/profile.md`, outside
+  every clone. The repository is the one of the `origin` remote, so every clone of it on this
+  machine reads the same file. No commit carries it, and no sync is necessary.
+- Each run makes its own copy, the **run profile** (`profile.md` in the run folder). The copy has a
+  last section, "This run", for the rules of that run only: its plan, the visible checks of its
+  tasks, a choice for its end. Those lines never go into the repository profile, so the next run
+  on another plan does not get them.
+- At the end of a run, the orchestrator proposes a diff for the repository profile. The diff
+  removes the lines of one run and adds the lessons of the run (a command that failed and its
+  fix, a check that agents missed, a CI behaviour). It writes only after your yes.
+- `/task-manager setup` writes the repository profile, and `/task-manager setup update` refreshes
+  it from `AGENTS.md`, `CLAUDE.md`, the package scripts and the CI workflows.
+- With no repository profile, a run derives the rules at intake, asks you to confirm them, and
+  then saves them as the repository profile. A checkout with no `origin` remote keeps them in its
+  run only.
+- A profile that an earlier version wrote into a clone (`.claude/task-manager.md`) is a source: the
+  next run or setup makes one repository profile from these files, and asks you about each
+  difference. After that, the skill does not read them, and you can delete them.
+- Only the ledger command `profile --write` changes the repository profile. It refuses a change
+  that does not start from the newest version, so two clones never lose each other's change. It
+  keeps each earlier version in `profiles/<repository>/versions/`, and a line for each change in
+  `history.jsonl`. A session with no terminal cannot change it.
 
 ## Runs and the ledger
 
@@ -324,6 +341,7 @@ follow `core.md` and the briefs. The plugin has no hooks.
 | `restack.md` | The restacker and the stack verifier |
 | `scripts/lib/task-manager-notify.mjs` | The senders of the notifications |
 | `scripts/lib/task-manager-permissions.mjs` | The comparison of the permission rules of the clones |
+| `scripts/lib/task-manager-profile.mjs` | The repository profile and the run profile |
 | `bin/task-manager` | You: one short command for the dashboard and the ledger |
 | `setup.md`, `admin.md`, `profile-template.md` | The two side modes, and the profile |
 
