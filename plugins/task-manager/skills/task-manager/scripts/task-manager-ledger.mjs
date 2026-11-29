@@ -54,6 +54,10 @@ const OPTIONS = {
   id: { type: 'string' },
   set: { type: 'string', multiple: true },
   option: { type: 'string', multiple: true },
+  pros: { type: 'string', multiple: true },
+  cons: { type: 'string', multiple: true },
+  recommend: { type: 'string' },
+  authorization: { type: 'boolean' },
   title: { type: 'string' },
   checkout: { type: 'string' },
   kind: { type: 'string' },
@@ -110,6 +114,11 @@ function need(values, name) {
   return values[name];
 }
 
+/** The options of a question, with their pros and cons, for `ask` and `park`. */
+function choiceArgs(values) {
+  return { options: values.option, pros: values.pros, cons: values.cons, recommended: values.recommend, authorization: values.authorization };
+}
+
 function pairs(values) {
   const list = values.set ?? [];
   if (list.length === 0) throw new LedgerError('give at least one --set key=value');
@@ -159,10 +168,10 @@ const COMMANDS = {
       pr: v.pr,
       url: v.url,
     }),
-  ask: (v, root, env) => ({ ...ask(root, need(v, 'run'), { layer: v.layer, question: need(v, 'question'), options: v.option, sessionOnly: v['session-only'], merge: v.merge }), ...watchHint(root, v.run, env) }),
+  ask: (v, root, env) => ({ ...ask(root, need(v, 'run'), { layer: v.layer, question: need(v, 'question'), ...choiceArgs(v), sessionOnly: v['session-only'], merge: v.merge }), ...watchHint(root, v.run, env) }),
   answer: (v, root) => answer(root, need(v, 'run'), need(v, 'id'), need(v, 'answer'), v.via, v.confirm),
   park: (v, root, env) => ({
-    ...park(root, need(v, 'run'), need(v, 'layer'), { question: v.question, questionId: v.id, options: v.option, tip: need(v, 'tip'), sessionOnly: v['session-only'] }),
+    ...park(root, need(v, 'run'), need(v, 'layer'), { question: v.question, questionId: v.id, ...choiceArgs(v), tip: need(v, 'tip'), sessionOnly: v['session-only'] }),
     ...watchHint(root, v.run, env),
   }),
   unpark: (v, root) =>

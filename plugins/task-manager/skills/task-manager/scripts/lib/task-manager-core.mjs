@@ -1176,8 +1176,49 @@ function addEventCommandUnlocked(root, runId, { type, layer, summary, round, sha
   return { ok: true };
 }
 
-function writeQuestion(dir, run, { layer, question, options, sessionOnly = false, merge = false }) {
+/**
+ * The options of a question, with the pros and cons of each one and the recommended option.
+ * A choice is easy to evaluate only when each option says what it gains and what it costs, so
+ * each option needs a `--pros` and a `--cons`, given in the order of the options. The exception
+ * is an authorization (`--authorization`): a question that asks only for a yes to one named
+ * action, such as running a command, a merge or a send. A question with no options takes a
+ * free answer and needs none of them.
+ */
+export function questionChoices({ options, pros, cons, recommended, authorization = false, merge = false }) {
+  // An option is a text that the user can type again: not empty, and with no space around it.
+  const labels = (options ?? []).map((option) => text('option', option).trim());
+  const given = { pros: pros ?? [], cons: cons ?? [] };
+  // The merge yes is always an authorization.
+  const isAuthorization = Boolean(authorization) || Boolean(merge);
+  for (const [flag, list] of Object.entries(given)) {
+    if (list.length && list.length !== labels.length) {
+      fail(`give one --${flag} for each --option, in the same order: ${labels.length} option(s), ${list.length} --${flag}`);
+    }
+    list.forEach((t) => text(flag, t));
+  }
+  // An authorization has no choice to compare: pros and cons would only hide the action to approve.
+  if (Boolean(authorization) && (given.pros.length || given.cons.length)) {
+    fail('--authorization asks only for a yes to one named action: give no --pros and no --cons. A real choice between options gives --pros and --cons, and no --authorization');
+  }
+  if (labels.length && !isAuthorization && (!given.pros.length || !given.cons.length)) {
+    fail('each --option needs a --pros and a --cons, in the order of the options, so that the user can compare them. Give --authorization instead when the question asks only for a yes to one named action (run a command, merge, send)');
+  }
+  let recommendedLabel = null;
+  if (recommended !== undefined) {
+    recommendedLabel = text('recommend', recommended).trim();
+    if (!labels.includes(recommendedLabel)) fail(`--recommend must be one of the options; got ${JSON.stringify(recommendedLabel)}`);
+  }
+  return {
+    options: labels,
+    tradeoffs: given.pros.length ? labels.map((_, i) => ({ pros: given.pros[i].trim(), cons: given.cons[i].trim() })) : null,
+    recommended: recommendedLabel,
+    authorization: isAuthorization,
+  };
+}
+
+function writeQuestion(dir, run, { layer, question, options, pros, cons, recommended, authorization, sessionOnly = false, merge = false }) {
   if (layer) layerOf(run, layer);
+  const choices = questionChoices({ options, pros, cons, recommended, authorization, merge });
   const questionsFile = path.join(dir, 'questions.jsonl');
   const id = nextId(foldLatest(readJsonl(questionsFile)), 'q');
   appendLine(questionsFile, {
@@ -1185,8 +1226,7 @@ function writeQuestion(dir, run, { layer, question, options, sessionOnly = false
     id,
     layer: layer ?? null,
     question: text('question', question),
-    // An option is a text that the user can type again: not empty, and with no space around it.
-    options: (options ?? []).map((option) => text('option', option).trim()),
+    ...choices,
     // A session-only question (for example the merge yes) takes no answer from the admin page.
     sessionOnly: Boolean(sessionOnly),
     // The merge yes of a stack run. `L add` withdraws it, because it names the old top PR.
@@ -1206,13 +1246,13 @@ export function notifyTest(root) {
   return notifyNow(root, { type: 'question', run: 'test', title: 'Test notification', layer: null, questionId: 'q0', text: 'The notifications of the task manager work.', sessionOnly: false });
 }
 
-function askUnlocked(root, runId, { layer, question, options, sessionOnly, merge }) {
+function askUnlocked(root, runId, { layer, question, options, pros, cons, recommended, authorization, sessionOnly, merge }) {
   const { dir, run } = load(root, runId);
   if (merge) {
     stackOnly(run, 'the merge question');
     if (layer || !sessionOnly) fail('--merge marks the merge yes: a run-level question with --session-only and no --layer');
   }
-  const id = writeQuestion(dir, run, { layer, question, options, sessionOnly, merge });
+  const id = writeQuestion(dir, run, { layer, question, options, pros, cons, recommended, authorization, sessionOnly, merge });
   saveRun(dir, run);
   addEvent(dir, { type: 'question', layer: layer ?? null, summary: `${id}: ${question}` });
   notify(root, questionEvent(run, { id, layer, question, sessionOnly }));
@@ -1283,7 +1323,7 @@ function answerUnlocked(root, runId, questionId, answerText, via = 'session', co
  * Park a layer on a question. Give `question` to ask a new one, or `questionId` to park on a
  * question that was already asked for this layer and has no answer yet.
  */
-function parkUnlocked(root, runId, layerId, { question, questionId, options, tip, sessionOnly }) {
+function parkUnlocked(root, runId, layerId, { question, questionId, options, pros, cons, recommended, authorization, tip, sessionOnly }) {
   const { dir, run } = load(root, runId);
   const layer = layerOf(run, layerId);
   if (layer.parked) fail(`layer ${layerId} is already parked`);
@@ -1291,12 +1331,14 @@ function parkUnlocked(root, runId, layerId, { question, questionId, options, tip
   if (ANCHOR.has(layer.phase)) fail(`layer ${layerId} has an open or merged PR, or a delivered report; such a layer is never parked`);
   if ((question === undefined) === (questionId === undefined)) fail('give --question or --id, not both');
   text('tip', tip);
-  for (const option of options ?? []) text('option', option);
+  const choiceFlags = [options, pros, cons, recommended].some((v) => v !== undefined) || Boolean(authorization);
+  if (questionId !== undefined && choiceFlags) fail('--id parks on a question that has its options: give no --option, --pros, --cons, --recommend or --authorization');
+  // A new question is checked by writeQuestion, before anything is written.
   if (question !== undefined) text('question', question);
   let id = questionId;
   const isNew = id === undefined;
   if (isNew) {
-    id = writeQuestion(dir, run, { layer: layerId, question, options, sessionOnly });
+    id = writeQuestion(dir, run, { layer: layerId, question, options, pros, cons, recommended, authorization, sessionOnly });
   } else {
     const existing = foldLatest(readJsonl(path.join(dir, 'questions.jsonl'))).find((q) => q.id === id);
     if (!existing) fail(`no question ${id}`);
@@ -1603,7 +1645,15 @@ export function show(root, runId) {
   if (state.openQuestions.length) {
     lines.push('open questions:');
     for (const q of state.openQuestions) {
-      lines.push(`  ${q.id}${q.layer ? ` (${q.layer})` : ' (run)'}${q.sessionOnly ? ' [session only]' : ''}: ${q.question}${q.options.length ? ` [${q.options.join(' | ')}]` : ''}`);
+      const head = `  ${q.id}${q.layer ? ` (${q.layer})` : ' (run)'}${q.sessionOnly ? ' [session only]' : ''}${q.authorization ? ' [authorization]' : ''}: ${q.question}`;
+      if (!q.tradeoffs) {
+        lines.push(`${head}${q.options.length ? ` [${q.options.map((o) => (o === q.recommended ? `${o} (recommended)` : o)).join(' | ')}]` : ''}`);
+        continue;
+      }
+      lines.push(head);
+      q.options.forEach((o, i) => {
+        lines.push(`    - ${o}${o === q.recommended ? ' (recommended)' : ''}`, `      pros: ${q.tradeoffs[i].pros}`, `      cons: ${q.tradeoffs[i].cons}`);
+      });
     }
   }
   const recentAnswers = [...answered.values()].slice(-5);

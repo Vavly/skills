@@ -16,6 +16,11 @@
   --danger-text: #a11b1b;
   --needs-bg: #ffedd5;
   --next-bg: #dbe7ff;
+  --pro: #15803d;
+  --pro-bg: #e7f6ec;
+  --con: #b42318;
+  --con-bg: #fdecea;
+  --rec-bg: #eef3ff;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 14px;
   line-height: 1.45;
@@ -39,6 +44,11 @@
     --danger-text: #fca5a5;
     --needs-bg: #43260f;
     --next-bg: #1e2d52;
+    --pro: #4ade80;
+    --pro-bg: #132a1c;
+    --con: #fca5a5;
+    --con-bg: #3a1717;
+    --rec-bg: #18223d;
   }
 }
 
@@ -88,7 +98,8 @@ h3 {
 .top {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above the links and buttons that sit above a card link (z-index 1). */
+  z-index: 10;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -478,6 +489,176 @@ a.card:hover,
 .options {
   margin: 0.2rem 0;
   padding-left: 1.1rem;
+}
+
+/* The options of a question. The board and the form show the option texts only; the question
+   page shows each option in full, with its pros and cons. */
+.badge.rec {
+  background: var(--accent);
+  color: var(--panel);
+}
+.badge.auth {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.choice-kind {
+  margin: 0.3rem 0;
+}
+/* The question text and the link to its page sit above the card link of a layer card. */
+.above-link,
+.q-link {
+  position: relative;
+  z-index: 1;
+}
+.q-link {
+  color: inherit;
+}
+.choices-wrap .above-link {
+  margin: 0.2rem 0 0;
+}
+
+.answer-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  background: var(--panel);
+}
+.answer-panel .answer-form {
+  margin: 0;
+}
+
+/* The questions page of a run: one block for each question. */
+.questions-page {
+  max-width: 60rem;
+}
+.question-jump {
+  margin: 0 0 1rem;
+  padding-left: 1.4rem;
+}
+.question-jump li {
+  margin: 0.2rem 0;
+}
+.question-block {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--needs);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 0.9rem 1rem;
+  margin: 0 0 1rem;
+  /* The sticky header must not cover a question that the page scrolls to. */
+  scroll-margin-top: 4.5rem;
+}
+.question-block.closed {
+  border-left-color: var(--line);
+}
+.question-block.focused {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.question-block .question-title {
+  display: block;
+  font-size: 1.1rem;
+  margin: 0 0 0.35rem;
+  overflow-wrap: anywhere;
+}
+.question-block .choice {
+  background: var(--bg);
+}
+.question-block .choice.recommended {
+  background: var(--rec-bg);
+}
+.choice.chosen {
+  border-color: var(--done);
+  border-width: 2px;
+}
+.answer-heading {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.95rem;
+}
+.flash {
+  border: 1px solid var(--done);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  background: var(--panel);
+}
+.closed-questions > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin: 1rem 0 0.75rem;
+}
+.choice-details {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+  max-width: 60rem;
+}
+.choice {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  background: var(--panel);
+}
+.choice.recommended {
+  border-color: var(--accent);
+  background: var(--rec-bg);
+}
+.choice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.choice-num {
+  color: var(--muted);
+  font-weight: 600;
+}
+.choice-label {
+  font-weight: 600;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+.tradeoffs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+.tradeoffs section {
+  border-radius: 6px;
+  padding: 0.5rem 0.7rem;
+}
+.tradeoffs h4 {
+  margin: 0;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.tradeoffs p {
+  margin: 0.25rem 0 0;
+  /* A long text keeps its line breaks. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tradeoffs .pro {
+  background: var(--pro-bg);
+}
+.tradeoffs .pro h4 {
+  color: var(--pro);
+}
+.tradeoffs .pro h4::before {
+  content: '+ ';
+}
+.tradeoffs .con {
+  background: var(--con-bg);
+}
+.tradeoffs .con h4 {
+  color: var(--con);
+}
+.tradeoffs .con h4::before {
+  /* Two spaces: the first one ends the escape. */
+  content: '\2212  ';
 }
 
 .blocked,

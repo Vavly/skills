@@ -192,7 +192,7 @@ gh api "repos/{owner}/{repo}/stacks/<stack>" \
 - **A PR closes without a merge, or a layer drops out.** The PR above it keeps the closed branch
   as its base, and you cannot change the base inside a stack. The branches above also still hold
   the commits of the closed layer. Stop and tell the user. Ask for one yes for two actions
-  (hard rule 6), with `L ask --session-only`: the unstack, and the removal of the closed layer's commits from the branches
+  (hard rule 6), with `L ask --session-only --authorization`: the unstack, and the removal of the closed layer's commits from the branches
   above. After the yes:
   1. Unstack: `gh api -X POST "repos/{owner}/{repo}/stacks/<stack>/unstack" -i`. A 204 means
      that the stack is dissolved: run `L run --set stack=null`. A 200 means that some PRs stay
@@ -389,5 +389,5 @@ These rows add to the table of "Events" in `core.md`.
 
 | Event | Action |
 |---|---|
-| A commit becomes empty after a rebase | The restacker stops before the push. Ask the user whether to drop it, with `L ask --session-only`. |
+| A commit becomes empty after a rebase | The restacker stops before the push. Ask the user whether to drop it, with `L ask --session-only`. Give the pros and cons of "drop" and "keep" ("Make each choice easy to compare" in `core.md`). |
 | The full CI run fails | Find the layer that owns the failure. Its implementer fixes it, its reviewer checks the fix, then restack the layers above. Start CI again on the new head, and run `L run --set ciPr=<N>` again (Phase 2, step 2). For a flaky test, follow step 5 of "Run CI on a PR and check it" in `core.md`, with `L run --set ciResult=pending`. |

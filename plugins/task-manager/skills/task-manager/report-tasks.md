@@ -39,7 +39,7 @@ approves it. The agent that does the task is the **worker**. The ledger records 
 2. **Nothing goes out.** The worker only reads from systems outside this machine. It files no
    issue, posts no comment, sends no message, starts no deploy, and writes to no database or
    service. If the task needs one of these actions, that is a question for the user (hard
-   rule 6): ask in text, and park the layer with `L park --session-only`. Name the one action exactly in
+   rule 6): ask in text, and park the layer with `L park --session-only --authorization`. Name the one action exactly in
    the question. The yes comes in the session, or as a confirmed answer from the admin page ("A
    confirmed answer" in `core.md`).
 
@@ -225,7 +225,7 @@ the question as "not included", and do not send it.
 1. **Ask.** Park the layer on a session-only question that names the one action exactly:
    `L park --layer <layer> --session-only --question "<File <n> issues in <owner/repo>: <the
    titles> | Post one review comment on PR #<N> of <owner/repo>>? The text is in <the folder of
-   the out files>." --option "send" --option "do not send" --tip <HEAD SHA>`. This is an outward
+   the out files>." --option "send" --option "do not send" --authorization --tip <HEAD SHA>`. This is an outward
    action (hard rule 6). The answer is a message in the session, or a confirmed answer from the
    admin page. "do not send" sends nothing, so it is a permitted option.
 2. **Close the question first.** When the answer comes, at a stop point: record a session answer
@@ -280,7 +280,7 @@ In the final report, such a layer shows its delivery in place of a PR.
 
 Park a report layer as "Park a layer" in `core.md` says. The worker makes no commit: it saves its
 notes in the report file, and it leaves the tree clean. Give the current `HEAD` as the tip:
-`L park --layer <layer> --question "<text>" --option ... --tip <HEAD SHA>`.
+`L park --layer <layer> --question "<text>" --option ... --pros ... --cons ... --tip <HEAD SHA>`.
 
 After the answer, at a stop point, record it with `L answer`, unless it came from the admin page. Then run `L unpark --layer <layer>
 --base <current branch> --base-tip <HEAD SHA> --head <HEAD SHA>`. No rebase and no range-diff are

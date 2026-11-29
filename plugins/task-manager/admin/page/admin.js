@@ -181,6 +181,8 @@ function parseHash() {
   if (parts[0] === 'task' && parts[1] && parts[2]) return { name: 'task', id: parts[1], layer: parts[2], tab: parts[3] ?? 'overview', plan: parts[4] ?? null };
   if (parts[0] !== 'run' || !parts[1]) return { name: 'board' };
   if (parts[2] === 'layer' && parts[3]) return { name: 'layer', id: parts[1], layer: parts[3] };
+  // `question/<id>` is the link of an earlier version: it opens the same page.
+  if (parts[2] === 'questions' || parts[2] === 'question') return { name: 'questions', id: parts[1], question: parts[3] ?? null };
   if (parts[2] === 'timeline') return { name: 'timeline', id: parts[1] };
   if (parts[2] === 'followups') return { name: 'followups', id: parts[1] };
   if (parts[2] === 'prs') return { name: 'prs', id: parts[1] };
@@ -261,6 +263,7 @@ async function build(route, data) {
   if (route.name === 'tasks') return renderTasks(data);
   if (data.broken) return renderBrokenRun(route.id, data.broken);
   if (route.name === 'layer') return renderLayer(data, route.layer);
+  if (route.name === 'questions') return h('div', null, runHeader(data, 'questions'), renderQuestions(data, route.question));
   if (route.name === 'task') return renderTask(data, route);
   if (route.name === 'plans') return h('div', null, runHeader(data, 'plans'), await renderPlans(data, route.plan));
   return renderRun(data, route.name);
@@ -323,9 +326,13 @@ function redraw() {
   if (lastData) draw(lastData.route, lastData.data, token);
 }
 
-/** Mark the menu item of the current view. Project pages belong to "Projects", task pages to "Tasks". */
-function markMenu(route) {
-  const item = route.name === 'board' ? '#/' : route.name === 'tasks' || route.name === 'task' ? '#/tasks' : '#/runs';
+/**
+ * Mark the menu item of the current view. Project pages belong to "Projects", task pages to
+ * "Tasks". The pages of a tasks run (its board, its questions) belong to "Tasks" too: `kind` is
+ * the kind of the run on screen, when the data is in.
+ */
+function markMenu(route, kind = null) {
+  const item = route.name === 'board' ? '#/' : route.name === 'tasks' || route.name === 'task' || kind === 'tasks' ? '#/tasks' : '#/runs';
   for (const a of document.querySelectorAll('.menu a')) a.classList.toggle('active', a.getAttribute('href') === item);
 }
 
@@ -337,6 +344,7 @@ async function refresh({ force = false } = {}) {
     const url = route.name === 'board' || route.name === 'tasks' ? '/api/board' : route.name === 'runs' ? '/api/runs' : `/api/runs/${enc(route.id)}`;
     const [data, fresh] = await Promise.all([getJson(url), getJson('/api/settings').catch(() => ({ startSessions: false, confirmOnPage: false }))]);
     if (mine !== token) return;
+    markMenu(route, data.run?.kind ?? null);
     settings = fresh;
     live.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     live.classList.remove('error');
@@ -369,16 +377,27 @@ function schedule() {
   }, POLL_MS);
 }
 
+/**
+ * After a new route: the question that the route names, or the top of the page. On the first load
+ * of the page, a route with no question keeps the scroll position that the browser restores.
+ */
+function scrollAfterNavigation({ first = false } = {}) {
+  const route = parseHash();
+  if (route.name === 'questions' && route.question && scrollToQuestion(route.question, false)) return;
+  if (!first) window.scrollTo(0, 0);
+}
+
 window.addEventListener('hashchange', () => {
   delete view.dataset.ready;
   lastSignature = null;
-  refresh({ force: true }).then(() => window.scrollTo(0, 0)).then(schedule);
+  answerFlash = null;
+  refresh({ force: true }).then(() => scrollAfterNavigation()).then(schedule);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refresh().then(schedule);
   else schedule();
 });
-refresh().then(schedule);
+refresh().then(() => scrollAfterNavigation({ first: true })).then(schedule);
 setInterval(tick, 15_000);
 
 // ── Runs view ────────────────────────────────────────────────────────────────────────────────────
@@ -550,6 +569,7 @@ function runHeader(state, tab) {
   const tabs = [
     ['run-board', 'Board', `#/run/${enc(run.id)}`],
     ['timeline', 'Timeline', `#/run/${enc(run.id)}/timeline`],
+    ['questions', `Questions (${state.openQuestions.length} open)`, `#/run/${enc(run.id)}/questions`],
     ['followups', `Follow-ups (${state.followups.length})`, `#/run/${enc(run.id)}/followups`],
     ['prs', `PRs (${state.layers.filter((l) => l.pr).length})`, `#/run/${enc(run.id)}/prs`],
     ['plans', `Plans (${state.plans.length})`, `#/run/${enc(run.id)}/plans`],
@@ -617,6 +637,7 @@ function openConfirm({ title, content, confirmLabel, url, action, getBody = null
       }
     }
     saving = true;
+    dialog.dataset.saving = '1';
     confirm.disabled = true;
     cancel.disabled = true;
     confirm.textContent = 'Saving…';
@@ -628,11 +649,13 @@ function openConfirm({ title, content, confirmLabel, url, action, getBody = null
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
       saving = false;
+      delete dialog.dataset.saving;
       dialog.close();
       lastSignature = null;
       await refresh({ force: true });
     } catch (failure) {
       saving = false;
+      delete dialog.dataset.saving;
       error.textContent = failure.message;
       confirm.disabled = false;
       cancel.disabled = false;
@@ -739,56 +762,292 @@ function answerText(option, comment) {
   return option || note;
 }
 
-/** Answer an open question from the page. The session reads the answer from the run's ledger. */
-function openAnswer(state, q) {
-  const name = `answer-${q.id}`;
-  // A session-only question is about an action that cannot be undone. It takes an option only,
-  // and the user types that option again. With no options, the option is the word "yes".
+/** The place of one question on the questions page of its run. */
+const questionHref = (state, q) => `#/run/${enc(state.run.id)}/questions/${enc(q.id)}`;
+
+/** The note of an authorization: a yes to one named action, with no pros and cons to compare. */
+const authorizationNote = () => h('p', { class: 'muted small choice-kind' }, badge('Authorization', 'auth'), ' A yes to the named action.');
+
+/**
+ * The options of a question, short, for the board and the lists: the option texts and the
+ * recommended mark. The pros and cons can be long, so they are on the question page, and a link
+ * goes there. A question of an earlier version has only the option texts.
+ */
+function choiceList(state, q) {
+  const options = q.options ?? [];
+  if (!options.length) return null;
+  return h(
+    'div',
+    { class: 'choices-wrap' },
+    q.authorization ? authorizationNote() : null,
+    h('ul', { class: 'options' }, options.map((o) => h('li', null, o, o === q.recommended ? [' ', badge('Recommended', 'rec')] : null))),
+    q.tradeoffs ? h('p', { class: 'small above-link' }, h('a', { href: questionHref(state, q) }, 'Compare the pros and cons →')) : null,
+  );
+}
+
+/** True when a question has its answer. */
+const isAnswered = (q) => q.answer !== null && q.answer !== undefined;
+
+/**
+ * Scroll to one question of the questions page, by its id. A question in the closed "Answered or
+ * withdrawn" section opens that section first: a closed section hides it.
+ */
+function scrollToQuestion(id, smooth = true) {
+  const el = document.getElementById(`question-${id}`);
+  if (!el) return false;
+  const section = el.closest('details');
+  if (section && !section.open) section.open = true;
+  el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+  return true;
+}
+
+/**
+ * The last answer that the questions page sent, as a note for the top of the page: the answered
+ * question moves to the closed section, and the note says where it went. A new route clears it.
+ */
+let answerFlash = null;
+
+/**
+ * The questions page of a run: every question on one page, so the user can compare and answer
+ * them without going back and forward. The open questions come first, each with its options in
+ * full (pros and cons) and its answer form. The answered and withdrawn ones are in a closed
+ * section below. `focus` is the id of a question to scroll to and mark.
+ */
+function renderQuestions(state, focus) {
+  const open = state.questions.filter((q) => !isAnswered(q) && !q.withdrawn);
+  const closed = state.questions.filter((q) => isAnswered(q) || q.withdrawn).reverse();
+  const focusClosed = closed.some((q) => q.id === focus);
+  const unknown = focus && !state.questions.some((q) => q.id === focus);
+  const flash = answerFlash && answerFlash.run === state.run.id ? answerFlash : null;
+  const jump = (q) =>
+    h(
+      'li',
+      null,
+      h('a', { href: questionHref(state, q), onclick: (event) => { if (scrollToQuestion(q.id)) event.preventDefault(); } }, q.question),
+      h('span', { class: 'muted small' }, ` · ${q.id} · ${q.layer ?? 'run'}`),
+      q.sessionOnly ? [' ', badge('session only', 'warn')] : null,
+    );
+  return h(
+    'div',
+    { class: 'questions-page' },
+    unknown ? h('p', { class: 'error' }, `No question ${focus} in this run. Its questions are below.`) : null,
+    flash
+      ? h(
+        'p',
+        { class: 'flash', role: 'status' },
+        `Your answer to ${flash.id} is sent. The question is now under "Answered or withdrawn". `,
+        h('a', { href: `#/run/${enc(state.run.id)}/questions/${enc(flash.id)}`, onclick: (event) => { if (scrollToQuestion(flash.id)) event.preventDefault(); } }, 'Show it'),
+      )
+      : null,
+    open.length
+      ? [
+        h('h2', null, `Waiting for your answer (${open.length})`),
+        sessionNote(state),
+        open.length > 1 ? h('ol', { class: 'question-jump' }, open.map(jump)) : null,
+        open.map((q) => questionBlock(state, q, q.id === focus)),
+      ]
+      : h('p', { class: 'muted' }, 'No question waits for your answer.'),
+    closed.length
+      ? h(
+        'details',
+        { class: 'closed-questions', 'data-keep': `closed-questions-${state.run.id}`, open: focusClosed },
+        h('summary', null, `Answered or withdrawn (${closed.length})`),
+        closed.map((q) => questionBlock(state, q, q.id === focus)),
+      )
+      : null,
+  );
+}
+
+/** One question of the questions page: its state, its options with the pros and cons, and its answer form. */
+function questionBlock(state, q, focused) {
+  const l = q.layer ? state.layers.find((x) => x.id === q.layer) : null;
+  const answered = isAnswered(q);
+  const options = q.options ?? [];
+  const open = !answered && !q.withdrawn;
+  return h(
+    'article',
+    { class: `question-block${focused ? ' focused' : ''}${open ? '' : ' closed'}`, id: `question-${q.id}` },
+    h('h3', { class: 'question-title' }, q.question),
+    h(
+      'div',
+      { class: 'facts' },
+      h('span', { class: 'muted' }, q.id),
+      l ? h('a', { href: layerHref(state, l) }, `${l.id}: ${l.task}`) : badge(q.layer ?? 'run'),
+      q.sessionOnly ? badge('session only', 'warn') : null,
+      answered ? badge('answered', 'state-finished') : q.withdrawn ? badge('withdrawn') : badge('needs your answer', 'needs'),
+    ),
+    answered ? h('p', null, 'Answer: ', h('strong', null, q.answer), q.via === 'dashboard' ? h('span', { class: 'muted small' }, ' (from this page)') : null) : null,
+    q.authorization ? authorizationNote() : null,
+    options.length && !q.tradeoffs && !q.authorization ? h('p', { class: 'muted small' }, 'This question has no pros and cons: an earlier version of the skill asked it.') : null,
+    options.length
+      ? h(
+        'ol',
+        { class: 'choice-details' },
+        options.map((o, i) => {
+          const t = q.tradeoffs?.[i];
+          return h(
+            'li',
+            { class: `choice${o === q.recommended ? ' recommended' : ''}${answered && (q.answer === o || q.answer.startsWith(`${o} — `)) ? ' chosen' : ''}` },
+            h('div', { class: 'choice-head' }, h('span', { class: 'choice-num' }, `${i + 1}.`), h('span', { class: 'choice-label' }, o), o === q.recommended ? badge('Recommended', 'rec') : null),
+            t ? h('div', { class: 'tradeoffs' }, h('section', { class: 'pro' }, h('h4', null, 'Pros'), h('p', null, t.pros)), h('section', { class: 'con' }, h('h4', null, 'Cons'), h('p', null, t.cons))) : null,
+          );
+        }),
+      )
+      : null,
+    open ? h('div', { class: 'answer-section' }, h('h4', { class: 'answer-heading' }, 'Your answer'), inlineAnswer(state, q)) : q.withdrawn ? answerBlocked(state, q) : null,
+  );
+}
+
+/**
+ * What the user wrote in the answer form of a question page, by run and question id. The page
+ * redraws when the run changes, and a redraw makes a new form: the draft keeps the choice and the
+ * text. It lasts until the page closes.
+ */
+const answerDrafts = new Map();
+
+/**
+ * The answer form of one question, for the modal and for the question page. `getBody` gives the
+ * request body, or throws when the form is not complete. A session-only question is about an
+ * action that cannot be undone: it takes an option only, and the user types that option again.
+ * With no options, the option is the word "yes".
+ */
+function answerForm(state, q, { onPage = false } = {}) {
+  const name = `answer-${q.id}${onPage ? '-page' : ''}`;
+  const key = `${state.run.id}/${q.id}`;
+  const draft = onPage ? (answerDrafts.get(key) ?? { chosen: null, comment: '', typed: '' }) : { chosen: null, comment: '', typed: '' };
+  const save = () => {
+    if (onPage) answerDrafts.set(key, draft);
+  };
   const strict = Boolean(q.sessionOnly);
   const options = strict && !(q.options ?? []).length ? ['yes'] : (q.options ?? []);
-  const typed = h('input', { type: 'text', class: 'answer-confirm', autocomplete: 'off', spellcheck: 'false' });
-  const choice = (value, label) => h('label', { class: 'answer-option' }, h('input', { type: 'radio', name, value }), ' ', label);
-  const comment = h('textarea', { class: 'answer-comment', rows: 3, maxlength: 1500, placeholder: options.length ? 'Add a comment (optional with an option)' : 'Write your answer' });
+  const typed = h('input', { type: 'text', id: onPage ? `${name}-typed` : undefined, class: 'answer-confirm', autocomplete: 'off', spellcheck: 'false', value: draft.typed, oninput: (event) => { draft.typed = event.target.value; save(); } });
+  // On the page, each radio has an id, so that a redraw gives the keyboard focus back to it.
+  const choice = (value, label, i) => h('label', { class: 'answer-option' }, h('input', { type: 'radio', id: onPage ? `${name}-${i}` : undefined, name, value, checked: draft.chosen === value, onchange: () => { draft.chosen = value; save(); } }), ' ', label);
+  const comment = h('textarea', { id: onPage ? `${name}-comment` : undefined, class: 'answer-comment', rows: 3, maxlength: 1500, placeholder: options.length ? 'Add a comment (optional with an option)' : 'Write your answer', oninput: (event) => { draft.comment = event.target.value; save(); } });
+  comment.value = draft.comment;
+  const label = (o) => {
+    const n = (q.options ?? []).indexOf(o);
+    const text = onPage && n >= 0 ? `${n + 1}. ${o}` : o;
+    return o === q.recommended ? [text, ' ', badge('Recommended', 'rec')] : text;
+  };
   const form = h(
     'form',
-    { class: 'answer-form' },
-    h('p', { class: 'q' }, q.question),
-    options.length ? h('div', { class: 'answer-options' }, options.map((o) => choice(o, o)), strict ? null : choice('', 'No option: my comment is the answer')) : null,
+    { class: `answer-form${onPage ? ' on-page' : ''}` },
+    onPage ? null : h('p', { class: 'q' }, q.question),
+    q.authorization && !onPage ? authorizationNote() : null,
+    options.length ? h('div', { class: 'answer-options' }, options.map((o, i) => choice(o, label(o), i)), strict ? null : choice('', 'No option: my comment is the answer', 'none')) : null,
+    // The pros and cons can be long: the question page has them, and the modal stays short.
+    q.tradeoffs && !onPage ? h('p', { class: 'small' }, h('a', { href: questionHref(state, q), onclick: (event) => {
+      // While the answer saves, the modal stays open, as with Escape.
+      const dialog = event.target.closest('dialog');
+      if (dialog?.dataset.saving) event.preventDefault();
+      else dialog?.close();
+    } }, 'Compare the pros and cons on the question page →')) : null,
     strict ? null : h('label', { class: 'answer-option' }, 'Comment', comment),
     strict ? h('p', { class: 'warn-text' }, 'This question is about an action that cannot be undone, or that goes out of this machine. The session does that action when it gets your answer. It takes no comment: to say "not yet" or to add a condition, answer in the session.') : null,
     strict ? h('label', { class: 'answer-option' }, 'To confirm, type the option that you chose, exactly', typed) : null,
-    noWatcher(state)
-      ? h('p', { class: 'warn-text' }, tellSession(state))
-      : h('p', { class: 'muted small' }, 'The session of clone ', h('code', null, clone(state.run.checkout)), ' gets this answer from the run. If the session is closed, it gets the answer when you resume the run.'),
+    // The questions page gives this note once, above all its forms.
+    onPage ? null : sessionNote(state),
   );
   form.addEventListener('submit', (event) => event.preventDefault());
+  const getBody = () => {
+    const chosen = form.querySelector(`input[name="${name}"]:checked`)?.value ?? '';
+    if (strict) {
+      // The answer is the option and nothing more: a comment could add a condition to the yes.
+      if (!chosen) throw new Error('Choose an option.');
+      if (typed.value !== chosen) throw new Error(`Type ${JSON.stringify(chosen)} exactly to confirm.`);
+      return { answer: chosen, confirm: typed.value };
+    }
+    const answer = answerText(chosen, comment.value);
+    if (!answer) throw new Error('Choose an option or write a comment.');
+    return { answer };
+  };
+  return { form, getBody, forget: () => answerDrafts.delete(key) };
+}
+
+/** Which session gets an answer from this page, or what the user must do when none watches. */
+function sessionNote(state) {
+  return noWatcher(state)
+    ? h('p', { class: 'warn-text' }, tellSession(state))
+    : h('p', { class: 'muted small' }, 'The session of clone ', h('code', null, clone(state.run.checkout)), ' gets this answer from the run. If the session is closed, it gets the answer when you resume the run.');
+}
+
+const answerUrl = (state, q) => `/api/runs/${enc(state.run.id)}/questions/${enc(q.id)}/answer`;
+
+/** Answer an open question in a modal. The session reads the answer from the run's ledger. */
+function openAnswer(state, q) {
+  const { form, getBody } = answerForm(state, q);
   openConfirm({
     title: `Answer ${q.id}${q.layer ? ` (${q.layer})` : ''}`,
     content: form,
     confirmLabel: 'Send answer',
     confirmClass: 'btn primary',
-    url: `/api/runs/${enc(state.run.id)}/questions/${enc(q.id)}/answer`,
+    url: answerUrl(state, q),
     action: 'answer',
-    getBody: () => {
-      const chosen = form.querySelector(`input[name="${name}"]:checked`)?.value ?? '';
-      if (strict) {
-        // The answer is the option and nothing more: a comment could add a condition to the yes.
-        if (!chosen) throw new Error('Choose an option.');
-        if (typed.value !== chosen) throw new Error(`Type ${JSON.stringify(chosen)} exactly to confirm.`);
-        return { answer: chosen, confirm: typed.value };
-      }
-      const answer = answerText(chosen, comment.value);
-      if (!answer) throw new Error('Choose an option or write a comment.');
-      return { answer };
-    },
+    getBody,
   });
+}
+
+/**
+ * The sends of the questions page that are in flight, or that failed, by run and question id. A
+ * poll can redraw the page during a send, and a redraw makes a new form: the state of the send
+ * lives here, so the new form shows "Saving…" or the error.
+ */
+const answerSends = new Map();
+
+/** Answer an open question on its page, with no modal. */
+function inlineAnswer(state, q) {
+  const blocked = answerBlocked(state, q);
+  if (blocked) return blocked;
+  const key = `${state.run.id}/${q.id}`;
+  const label = q.sessionOnly ? 'Send the confirmed answer' : 'Send answer';
+  const sendState = answerSends.get(key) ?? { sending: false, error: '' };
+  const { form, getBody, forget } = answerForm(state, q, { onPage: true });
+  const error = h('p', { class: 'error', role: 'alert' }, sendState.error);
+  const send = h('button', { type: 'button', class: 'btn primary', disabled: sendState.sending }, sendState.sending ? 'Saving…' : label);
+  send.addEventListener('click', async () => {
+    if (answerSends.get(key)?.sending) return;
+    let payload;
+    try {
+      payload = getBody();
+    } catch (failure) {
+      error.textContent = failure.message;
+      return;
+    }
+    answerSends.set(key, { sending: true, error: '' });
+    send.disabled = true;
+    send.textContent = 'Saving…';
+    error.textContent = '';
+    try {
+      const res = await fetch(answerUrl(state, q), { method: 'POST', headers: { 'X-Task-Manager-Admin': 'answer', 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+      answerSends.delete(key);
+      forget();
+      answerFlash = { run: state.run.id, id: q.id };
+      lastSignature = null;
+      await refresh({ force: true });
+    } catch (failure) {
+      answerSends.set(key, { sending: false, error: failure.message });
+      // Draw again from the data on screen: the form in view can be a newer one than this button's.
+      redraw();
+    }
+  });
+  return h('div', { class: 'answer-panel' }, form, error, h('div', { class: 'confirm-buttons' }, send));
+}
+
+/** Why the page cannot answer a question, as a note, or null when it can. */
+function answerBlocked(state, q) {
+  if (q.withdrawn) return h('p', { class: 'muted small' }, q.by === 'add' ? 'Withdrawn when new tasks were added to the project: it takes no answer.' : 'Withdrawn by the archive of the project: it takes no answer.');
+  if (q.sessionOnly && !settings.confirmOnPage) return h('p', { class: 'muted small' }, 'Answer this question in the session of clone ', h('code', null, clone(state.run.checkout)), '. The page cannot answer it.');
+  return null;
 }
 
 /** The way to answer an open question: a button, or a note for a question that only the session takes. */
 function answerControl(state, q) {
   if (q.answer !== null && q.answer !== undefined) return null;
-  if (q.withdrawn) return h('p', { class: 'muted small' }, q.by === 'add' ? 'Withdrawn when new tasks were added to the project: it takes no answer.' : 'Withdrawn by the archive of the project: it takes no answer.');
-  if (q.sessionOnly && !settings.confirmOnPage) return h('p', { class: 'muted small' }, 'Answer this question in the session of clone ', h('code', null, clone(state.run.checkout)), '. The page cannot answer it.');
+  const blocked = answerBlocked(state, q);
+  if (blocked) return blocked;
   const button = h('button', { type: 'button', class: 'btn answer' }, q.sessionOnly ? 'Answer with a confirmation' : 'Answer');
   button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -806,8 +1065,8 @@ function questionCard(state, q, showRun = false) {
     { class: 'card question' },
     showRun ? cardRun(state) : null,
     h('div', { class: 'card-top' }, badge(q.layer ? q.layer : 'run', 'needs'), h('span', { class: 'muted small' }, q.id)),
-    h('p', { class: 'q' }, q.question),
-    q.options?.length ? h('ul', { class: 'options' }, q.options.map((o) => h('li', null, o))) : null,
+    h('p', { class: 'q' }, h('a', { class: 'q-link', href: questionHref(state, q) }, q.question)),
+    choiceList(state, q),
     answerControl(state, q),
   );
 }
@@ -845,8 +1104,8 @@ function layerCard(state, l, showRun = false) {
         'div',
         { class: 'parked' },
         h('strong', null, `Parked at ${l.parked.phase.replace('_', ' ')}, round ${l.parked.round}`),
-        parkedQuestion ? h('p', { class: 'q' }, parkedQuestion.question) : null,
-        parkedQuestion?.options?.length ? h('ul', { class: 'options' }, parkedQuestion.options.map((o) => h('li', null, o))) : null,
+        parkedQuestion ? h('p', { class: 'q' }, h('a', { class: 'q-link above-link', href: questionHref(state, parkedQuestion) }, parkedQuestion.question)) : null,
+        parkedQuestion ? choiceList(state, parkedQuestion) : null,
         parkedQuestion?.answer ? h('p', null, 'Answer: ', h('strong', null, parkedQuestion.answer), ' — ready to unpark') : null,
         // An answer from this page that no watcher took, and nothing gives it to a session: the user
         // must do that. An answer that a session has already needs no warning.
@@ -855,7 +1114,7 @@ function layerCard(state, l, showRun = false) {
         h('p', { class: 'muted small' }, 'Clone ', h('code', null, clone(state.run.checkout))),
       )
       : null,
-    layerQuestions.map((q) => h('div', { class: 'parked' }, h('p', { class: 'q' }, q.question), q.options?.length ? h('ul', { class: 'options' }, q.options.map((o) => h('li', null, o))) : null, answerControl(state, q))),
+    layerQuestions.map((q) => h('div', { class: 'parked' }, h('p', { class: 'q' }, h('a', { class: 'q-link above-link', href: questionHref(state, q) }, q.question)), choiceList(state, q), answerControl(state, q))),
     l.column === 'todo' && l.blockedBy.length ? h('p', { class: 'blocked' }, `Blocked by parked ${l.blockedBy.join(', ')}`) : null,
     l.column === 'todo' && l.waitsFor.length ? h('p', { class: 'waits' }, `Waits for ${l.waitsFor.join(', ')} (no PR yet)`) : null,
   );
@@ -1181,7 +1440,7 @@ function layerDetail(state, l) {
     ),
     l.parked ? h('div', { class: 'parked' }, h('strong', null, `Parked at ${l.parked.phase}, round ${l.parked.round}, on ${l.parked.question}`)) : null,
     questions.length
-      ? [h('h2', null, 'Questions'), h('ul', { class: 'questions' }, questions.map((q) => h('li', null, h('span', { class: 'muted small' }, `${q.id} `), q.question, ' → ', q.answer ? [h('strong', null, q.answer), q.via === 'dashboard' ? h('span', { class: 'muted small' }, ' (from this page)') : null] : q.withdrawn ? badge('withdrawn, no answer') : [badge('no answer yet', 'needs'), answerControl(state, q)])))]
+      ? [h('h2', null, 'Questions'), h('ul', { class: 'questions' }, questions.map((q) => h('li', null, h('span', { class: 'muted small' }, `${q.id} `), h('a', { href: questionHref(state, q) }, q.question), ' → ', q.answer ? [h('strong', null, q.answer), q.via === 'dashboard' ? h('span', { class: 'muted small' }, ' (from this page)') : null] : q.withdrawn ? badge('withdrawn, no answer') : [badge('no answer yet', 'needs'), answerControl(state, q)])))]
       : null,
     h('h2', null, `Findings (${findings.length})`),
     findings.length
@@ -1444,7 +1703,7 @@ function renderTasks({ runs, broken }) {
       h('td', null, h('a', { href: layerHref(state, l) }, l.task), h('div', { class: 'muted small' }, `${l.id} · `, h('a', { href: `#/run/${enc(state.run.id)}`, title: state.run.id }, state.run.title))),
       h('td', null, h('code', { title: state.run.checkout }, clone(state.run.checkout))),
       h('td', null, l.tier, l.escalated ? [' ', badge('escalated', 'warn')] : null),
-      h('td', null, l.phase.replace('_', ' '), question ? h('div', { class: 'small warn-text' }, question.question) : null),
+      h('td', null, l.phase.replace('_', ' '), question ? h('div', { class: 'small warn-text' }, h('a', { href: questionHref(state, question) }, question.question)) : null),
       h('td', { class: 'nowrap' }, l.round ? `${l.round}/3` : '-'),
       h('td', { class: 'nowrap', title: l.delivery ?? null }, l.outcome !== 'pr' ? (l.report && state.plans.includes(l.report.replace(/^reports\//, '')) ? h('a', { href: `${layerHref(state, l)}/plan/${enc(l.report.replace(/^reports\//, ''))}` }, OUTCOME_WORD[l.outcome] ?? l.outcome) : (OUTCOME_WORD[l.outcome] ?? l.outcome)) : l.pr ? (l.pr.url ? extLink(l.pr.url, `#${l.pr.number}`) : `#${l.pr.number}`) : '-'),
       h('td', { class: 'nowrap', title: usageText(state.usage?.layers?.[l.id]) }, tokens(state.usage?.layers?.[l.id]?.tokens)),

@@ -253,11 +253,17 @@ port.
 - **Tasks**: one row for each task of every tasks run, with its outcome (the PR or the report)
   and its CI result. A report opens in the page.
 
-**Answer a question from the page.** A task that needs your input shows its question, its
-options and an "Answer" button. You choose an option, write a comment, or do both: the comment
-field is always there. The page records the answer in the ledger. The session has a background
-`wait` command on the ledger, so it gets the answer and continues. If the session is closed, it
-gets the answer at the next `/task-manager resume`. Some questions take an answer in the session only: a merge, an unstack, a dropped commit, a
+**Answer a question from the page.** A task that needs your input shows its question, its options
+and an "Answer" button. The recommended option has a mark. The pros and cons of the options can be
+long, so the board and the answer form show only the options. The "Questions" tab of a project
+shows all its questions on one page: first the open ones, each with its options, the pros and cons
+of each option in full, and an answer form, then the answered ones. Click a question, or "Compare
+the pros and cons", to open that page at that question. You can answer in the form of the board or
+on the "Questions" tab. An authorization (a yes to one named action, such as running a script) has
+no pros and cons. You choose an option, write a comment, or do both: the comment field is always
+there. The page records the answer in the ledger. The session has a background `wait` command on
+the ledger, so it gets the answer and continues. If the session is closed, it gets the answer at
+the next `/task-manager resume`. Some questions take an answer in the session only: a merge, an unstack, a dropped commit, a
 force-push, and an outward action of a report task (a deploy, a write to a database, a comment).
 
 **A confirmed answer to a session-only question.** With your setting, the page takes these

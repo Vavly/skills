@@ -707,7 +707,7 @@ test('Q1. the page answers an open question through the real helper; the session
   mkdirSync(checkout);
   const entry = (task) => ({ task, source: 'request', tier: 'M', tierReason: 'r', dependsOn: [] });
   const { id } = core.initRun(ownRoot, { title: 'Scroll position', checkout, request: 'do it', layers: [entry('a'), entry('b')] });
-  const q1 = core.ask(ownRoot, id, { layer: 'l1', question: 'Per chapter or per window?', options: ['Per chapter', 'Per window'] }).id;
+  const q1 = core.ask(ownRoot, id, { layer: 'l1', question: 'Per chapter or per window?', options: ['Per chapter', 'Per window'], pros: ['a', 'b'], cons: ['c', 'd'] }).id;
   const merge = core.ask(ownRoot, id, { question: 'Merge the stack?', sessionOnly: true }).id;
 
   const s = await startAdminServer({ root: ownRoot, port: 0 });
@@ -908,7 +908,7 @@ test('C1. the page answers a session-only question only with the user setting an
   mkdirSync(checkout);
   const entry = (task) => ({ task, source: 'request', tier: 'M', tierReason: 'r', dependsOn: [] });
   const { id } = core.initRun(ownRoot, { title: 'Stack', checkout, request: 'do it', layers: [entry('a'), entry('b')] });
-  const merge = core.ask(ownRoot, id, { question: 'Merge the stack? Which PR is the top?', options: ['#504', '#506'], sessionOnly: true }).id;
+  const merge = core.ask(ownRoot, id, { question: 'Merge the stack? Which PR is the top?', options: ['#504', '#506'], sessionOnly: true, authorization: true }).id;
   const bare = core.ask(ownRoot, id, { question: 'Deploy to staging?', sessionOnly: true }).id;
   const config = path.join(ownRoot, 'config.json');
   const s = await startAdminServer({ root: ownRoot, port: 0 });
