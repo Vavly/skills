@@ -43,6 +43,8 @@ and two or more PRs are open:
    `gh api "repos/{owner}/{repo}/stacks?per_page=1"` must exit 0. If it fails, the run uses the base
    chain only. After step 6, record the result as a decision, because `L show` always lists the
    decisions: `L decision --question "GitHub stacks" --answer "no GitHub stacks: <error>"`.
+   For a new run (not a resume), check the permissions of the clones ("The permissions of the
+   clones" in `core.md`). A resume does the check in its own step 4.
 2. Find the profile ("The profile" in `core.md`). If the checkout has none, make one now, and
    ask the user to confirm it in step 5. Then find the source of record for each task ("Find the
    source of record" in `core.md`).
@@ -55,7 +57,9 @@ and two or more PRs are open:
 4. Give each layer its tier (see "Implementer tiers"), from the source of record and the code
    that it touches.
 5. Ask every decision now ("Ask the decisions at intake" in `core.md`). A profile that you
-   made in step 2 is one of them.
+   made in step 2 is one of them. So is the question about the permissions of the clones, when
+   `proposed` or `proposedDirectories` of step 1 is not empty. On its yes, run
+   `L permissions --checkout <checkout> --write` now, before an agent starts.
 6. Make the run. Write two files in your session scratchpad: `request.txt` with the user's request
    word for word, and `layers.json`, a JSON array in stack order with one object for each layer:
    `{"task", "source", "outcome", "tier", "tierReason", "dependsOn"}`. For a task with no other

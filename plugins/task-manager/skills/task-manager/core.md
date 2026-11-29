@@ -64,6 +64,55 @@ file. A section that says "none" means that its step does not apply: skip the st
 the report. The hard rules below win over the profile. The profile wins over every example in
 these files.
 
+## The permissions of the clones
+
+A **clone** is the top folder of a checkout of the same repository: its `origin` remote is the
+same. When the user approves an action with "do not ask again", Claude Code records the rule in
+`.claude/settings.local.json` of that clone only. A run in another clone then asks again, and the
+agents wait for the user, or a session with no terminal stops. So check the clones before the
+first agent starts.
+
+1. Run `L permissions --checkout <checkout>`. It finds the clones in the checkouts of all runs of
+   the runs root and in `resume.checkouts` of its config. It writes nothing. It prints:
+   - `proposed` and `proposedDirectories`: every allow rule and every `additionalDirectories`
+     entry that a write adds, as its source clone has it, with `from` (the source clones) and
+     `to` (the clones that get it). A rule that names the path of its source clone names the path
+     of each other clone in the copy.
+   - for each clone: `missing`, `missingDirectories`, `denied` (rules that a deny rule of a clone
+     or of the user refuses: they go to no clone), `error` (a settings file that it cannot read)
+     and `blocked` (why a write to this clone cannot happen).
+2. If `proposed` and `proposedDirectories` are both empty, ask nothing. If a clone has an `error`
+   or a `blocked` reason, tell the user in one line, as a problem to correct by hand. Then
+   continue.
+3. Else ask the user one question. List each item of `proposed` and `proposedDirectories` word for
+   word, with its `from` and `to` clones (the last folder name of each path is sufficient). An item
+   is a permission, so give the user the text, not a summary. Options: "Add them to the clones"
+   (recommended) and "Do not add them".
+   - At intake, it is one of the intake decisions. Record the answer after `L init` with
+     `L decision --question "Permissions of the clones" --answer "<yes or no>: <n> rules"`.
+   - At a resume, ask in text, and do not wait for the answer: continue with the next step of
+     "Resume". Do not record the question with `L ask`. An open question in the ledger would let
+     the admin page answer it, where no session can act on the yes, and it would block `L add`
+     in a stack run. Record the answer, when it comes, with the same `L decision` as at intake.
+   - Do not ask again in a run that has a decision "Permissions of the clones" whose answer starts
+     with "no". Say in one line that the clones are not in sync.
+4. On a yes, run `L permissions --checkout <checkout> --write`. It adds the proposed items to each
+   clone, and it removes no rule. Tell the user each clone in `refused`, with its reason.
+5. On a no, continue. The agents can ask for the same actions again.
+
+Rules:
+
+- Never write a permission rule with your own tools. Only `L permissions --write` writes one, and
+  only after the user's yes to this question in a session with a terminal. An answer from the
+  admin page is never a yes for it: the page has no such question.
+- Write only what the user saw. If the output of the check changed before the write (new items
+  in `proposed`), ask again.
+- A session with no terminal never writes: `L` refuses `--write` there. If `proposed` is not empty,
+  record `L event --type note --summary "<n> permission rules of other clones are missing here"`,
+  ask nothing, and continue.
+- A clone that has no run in the runs root is not found. Give its absolute path with
+  `--clone <path>` when the user names it.
+
 ## Hard rules
 
 1. **One checkout, one writer.** No agent creates or enters a git worktree. Only one agent may change the
@@ -158,12 +207,13 @@ the whole session until the user answers, and the admin page cannot answer its d
 the run exists, ask in text and record the question in the ledger. Use `AskUserQuestion` only
 before the run exists.
 
-**Three kinds of question.**
+**Four kinds of question.**
 
 | Kind | Examples | How to ask |
 |---|---|---|
-| Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions, a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
+| Before the run exists | The choice of the issues in `from-issues` (in text: the list is long), the intake decisions (also the permissions of the clones), a dirty tree at intake, "resume it, or start a new run", which run to resume | `AskUserQuestion`. No `L ask`: no run exists for it yet. Record the intake decisions after `L init` with `L decision`. |
 | Run-level: nothing can move without the answer | A dirty tree at a resume, an empty commit after a rebase (stack run), which follow-ups to file, the merge yes (stack run) | `L ask` (no `--layer`). Ask in text, start the answer watcher (below), and stop your turn. The answer comes as a message, or from the admin page. The empty commit and the merge yes are session-only (below): their answer comes as a message, or as a confirmed answer from the admin page. |
+| In the session only, and nothing waits for it | The permissions of the clones at a resume ("The permissions of the clones") | Ask in text, and continue the loop. No `L ask`: the admin page must not answer it. Record the answer with `L decision`. |
 | Layer-level: only this layer must wait | A scope widening for this layer, a decision that its source gives to the user, an open data-loss finding at the round limit, a refused command with no safe alternative | Ask in text, park the layer, and continue with another layer. |
 
 **Ask a layer-level question in text.** Put it in your progress line to the user. Give the run id,
@@ -427,7 +477,7 @@ another folder.
 - Never put a run-folder path in a commit or a PR body. The path is local to this machine.
 - The layers of finished runs (tier, rounds, escalation) are the data to tune the tiers.
 
-**Commands for each event.** Each command except `init` and `list` takes `--run <id>`; the
+**Commands for each event.** Each command except `init`, `list` and `permissions` takes `--run <id>`; the
 steps below leave it out. In each command, `--layer` takes the layer id.
 
 | Event | Command |
@@ -435,6 +485,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Start a run (the intake of your kind file) | `L init [--kind tasks] --title --checkout --request-file --layers-file` |
 | Check the plan of a run, and write nothing (`/task-manager preview`) | `L init --dry-run` with the same options. It prints the run that `init` would make, `activeRun` and `pausedRuns` for the checkout, and a token estimate from earlier runs. Only `init` takes `--dry-run`. |
 | A decision of the user at intake | `L decision --question --answer` |
+| Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "proposed", "proposedDirectories", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
 | A run field changes: state, stage, next step, CI | `L run --set key=value ...` |
@@ -515,6 +566,8 @@ session. In that session:
    - Tasks run only: for each task with a `ciRunUrl` and `ciResult=pending`, read the run with
      step 4 of "Run CI on a PR and check it". If the run is `completed`, record the result that
      came while no session ran.
+   - Check the permissions of the clones ("The permissions of the clones"). `L show` of step 3
+     gives the decisions, so you know if the user said no earlier in this run.
 5. **Start new agents.** A session cannot send messages to the agents of an earlier session. Use
    the layer's current tier: M if it was escalated.
    - Implementer, when the layer stopped before its first report (step B): launch a new one. Tell

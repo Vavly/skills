@@ -160,8 +160,9 @@ issues and the outside-author issues, and say that the run would ask which issue
 In this mode:
 
 - Make no run, launch no agent, ask the user no question, and change no file of the working
-  tree. Use only ledger commands that read (`L list`, `L show`), and `L init --dry-run`, which
-  writes nothing. Do not give `--dry-run` to another command: the ledger refuses it.
+  tree. Use only ledger commands that read (`L list`, `L show`, `L permissions` with no
+  `--write`), and `L init --dry-run`, which writes nothing. Do not give `--dry-run` to another
+  command: the ledger refuses it.
 - Do steps 1 to 4 of "Start a run", with its paragraph about a folder that is not a git
   repository. Then do Phase 0 of the kind file, with these changes:
   - `git fetch origin` is permitted: it changes no file of the working tree, and the state
@@ -175,7 +176,7 @@ In this mode:
     decision that the run would record.
   - Find the source of each task, do the shared-code check, and give each task its tier.
   - Do not ask the decisions. List each one as a question that the run would ask, with its
-    options and your recommendation.
+    options and your recommendation. Missing permission rules of the clones are one of them.
   - In place of `L init`, write `layers.json` in your session scratchpad, and run
     `L init --dry-run [--kind tasks] --title "<short title>" --checkout <checkout> --request-file
     <request.txt> --layers-file <layers.json>`. An error is a defect of the plan: correct the
