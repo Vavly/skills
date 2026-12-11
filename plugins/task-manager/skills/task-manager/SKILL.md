@@ -89,11 +89,16 @@ first word of the arguments. `L` is `node "<skill>/scripts/task-manager-ledger.m
    - any other word: tell the user the three forms, and stop.
 2. Tell the user `settings`: on or off, the threshold, and the data file.
 3. Tell the user `check.reason`, when the gate is on:
-   - `below_threshold`, `near_limit` or `new_window`: the data works. Give the percent and the
-     reset time.
-   - `no_data`, `stale` or `bad_config`: the gate is on, but it cannot work. Give `note` or
-     `error`, and `fix`. Say that each run stops before new work until this is fixed. Do not
-     change the user's Claude Code settings yourself.
+   - `below_threshold`, `near_limit` or `new_window`: the gate works fully. It stops new work
+     after a limit hit, and before the limit at the threshold. Give the percent and the reset
+     time.
+   - `no_numbers`: the gate works, with no setup. It stops new work after a limit hit, and the
+     run continues after the reset. Give `note`. Say that a status line that saves the numbers
+     also stops new work before the limit (the README, "The usage gate"). This is optional. Do
+     not change the user's Claude Code settings yourself.
+   - `limit_hit`: the gate works, and a limit hit is recorded now. Give the reset time.
+   - `bad_config`: the gate cannot work. Give `error` and `fix`. Say that each run stops before
+     new work until this is fixed.
 4. On an error of `L`, give it to the user. Do not edit `config.json` yourself.
 
 ## Tasks from issues

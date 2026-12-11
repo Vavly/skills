@@ -34,7 +34,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { configPath, notify, notifyNow } from './task-manager-notify.mjs';
-import { GATE_DEFAULTS, GATE_FAULTS, RESUME_MARGIN_SECONDS, localTime, readGateConfig, usageGate } from './task-manager-usage-gate.mjs';
+import { GATE_FAULTS, RESUME_MARGIN_SECONDS, localTime, resumedAfter, usageGate } from './task-manager-usage-gate.mjs';
 
 export const SCHEMA = 1;
 
@@ -1932,19 +1932,6 @@ export const startSession = locked(startSessionUnlocked);
 const isAnswered = (q) => q.answer !== null && q.answer !== undefined;
 
 /**
- * Resolve when a question of the run gets an answer, from the session or from the admin page. The
- * orchestrator runs this in the background: the harness starts the session again when the command
- * ends. It gives:
- *   - an answer to a question that was open at some time during this wait, also a question that
- *     was asked after the wait started;
- *   - an answer from the admin page that no earlier wait gave to the session. This covers an
- *     answer that came between `ask` and the start of this wait, or while no wait ran.
- * It marks each admin-page answer that it gives as `delivered`, so the next wait does not give it
- * again. That mark is its only write. It reads the marks again under the run lock before it
- * writes, so two waits on one run never give the same admin-page answer. It also ends when the run
- * is finished, when no question is open, or after `timeoutMs`.
- */
-/**
  * The usage listener of a run: a background command that the orchestrator keeps running while
  * the usage gate is on. It needs no API, so it still runs when the usage limit stops every agent
  * and the orchestrator itself. It watches the current 5-hour window, and ends at the reset of that
@@ -1955,9 +1942,11 @@ const isAnswered = (q) => q.answer !== null && q.answer !== undefined;
  * - `superseded`: a newer listener of the run is alive, in this session or in another: it watches
  *   now. Each listener has a marker file in `usage-listeners/` while it runs. A session with no
  *   terminal starts no listener, so it never supersedes one;
- * - a fault (`no_data`, `stale`, `bad_config`): with no window to watch, the setup is broken.
- *   `bad_config` ends it at once; the other two only after they last `maxAgeSeconds`, so that a
- *   short gap (a laptop that slept) is not a fault;
+ *   `source` says what armed it: `numbers` (the status line), or `hit` (a hook recorded a limit
+ *   hit; with no numbers, the reset is `estimated`: the hit plus 5 hours, the latest possible).
+ *   When Claude Code reports that it continued after the hit, the listener drops that wake: the
+ *   session is awake. When it reports that the limit reset in a sleep, the listener wakes at once;
+ * - `bad_config`: the settings cannot be used, and no window is watched;
  * - `off`: the user turned the gate off;
  * - `run_finished`: the run is closed;
  * - `timeout`: `timeoutMs` passed first.
@@ -2000,16 +1989,35 @@ export async function listenUsage(root, runId, { timeoutMs = 0, pollMs = 15000, 
   async function listen() {
   const started = now();
   let watch = null;
-  let faultSince = null;
+  const result = (w) => ({
+    reason: 'reset',
+    source: w.hitAt === undefined ? 'numbers' : 'hit',
+    armed: w.armed,
+    ...(w.fiveHourPct !== undefined ? { fiveHourPct: w.fiveHourPct } : {}),
+    resetsAt: localTime(w.resetsAtSeconds),
+    ...(w.estimated ? { estimated: true } : {}),
+  });
   for (;;) {
     if (readRunJson(dir).state === 'finished') return { reason: 'run_finished' };
     if (newerListener()) return { reason: 'superseded' };
     const t = now();
-    const gate = usageGate(root, { now: t });
-    if (gate.reason === 'off') return { reason: 'off' };
-    if (gate.reason === 'bad_config' && watch === null) return { reason: 'bad_config', error: gate.error, fix: gate.fix };
     const tSeconds = t / 1000;
-    if (gate.resetsAtSeconds !== undefined && gate.resetsAtSeconds > tSeconds) {
+    // Not live: the listener runs also while the limit stops every turn, and needs the hit
+    // until its reset.
+    const gate = usageGate(root, { now: t, live: false });
+    if (gate.reason === 'off') return { reason: 'off' };
+    if (GATE_FAULTS.includes(gate.reason) && watch === null) return { reason: gate.reason, error: gate.error, fix: gate.fix };
+    if (watch !== null && watch.hitAt !== undefined) {
+      // Claude Code continued the session after the hit: it is awake, and needs no second wake.
+      if (resumedAfter(root, watch.hitAt, ['auto_resume_fired'])) watch = null;
+      // The limit reset while the computer slept, and the session waits for a key: wake it now.
+      else if (resumedAfter(root, watch.hitAt, ['auto_resume_stale'])) return result(watch);
+    }
+    if (gate.reason === 'limit_hit') {
+      if (watch === null || watch.hitAt !== gate.hitAtSeconds) {
+        watch = { resetsAtSeconds: gate.resetsAtSeconds, armed: true, hitAt: gate.hitAtSeconds, estimated: gate.estimated, fiveHourPct: gate.fiveHourPct };
+      }
+    } else if (gate.resetsAtSeconds !== undefined && gate.resetsAtSeconds > tSeconds && (watch === null || watch.hitAt === undefined)) {
       if (watch === null || gate.resetsAtSeconds > watch.resetsAtSeconds + 60) {
         // A first window, or a later one: a window that ended before was already a wake.
         watch = { resetsAtSeconds: gate.resetsAtSeconds, armed: false, fiveHourPct: gate.fiveHourPct };
@@ -2019,17 +2027,8 @@ export async function listenUsage(root, runId, { timeoutMs = 0, pollMs = 15000, 
         if (gate.fiveHourPct >= gate.threshold) watch.armed = true;
       }
     }
-    if (watch === null && GATE_FAULTS.includes(gate.reason)) {
-      faultSince ??= t;
-      const grace = (readGateConfig(root)?.maxAgeSeconds ?? GATE_DEFAULTS.maxAgeSeconds) * 1000;
-      if (t - faultSince >= grace) return { reason: gate.reason, ...(gate.note ? { note: gate.note } : {}), fix: gate.fix };
-    } else {
-      faultSince = null;
-    }
     const wakeMs = watch === null ? null : (watch.resetsAtSeconds + RESUME_MARGIN_SECONDS) * 1000;
-    if (wakeMs !== null && t >= wakeMs) {
-      return { reason: 'reset', armed: watch.armed, fiveHourPct: watch.fiveHourPct, resetsAt: localTime(watch.resetsAtSeconds) };
-    }
+    if (wakeMs !== null && t >= wakeMs) return result(watch);
     if (timeoutMs > 0 && t - started >= timeoutMs) return { reason: 'timeout' };
     // Sleep to the wake time itself when it is near: the signal must not come up to one poll late.
     const limits = [pollMs];
@@ -2040,6 +2039,19 @@ export async function listenUsage(root, runId, { timeoutMs = 0, pollMs = 15000, 
   }
 }
 
+/**
+ * Resolve when a question of the run gets an answer, from the session or from the admin page. The
+ * orchestrator runs this in the background: the harness starts the session again when the command
+ * ends. It gives:
+ *   - an answer to a question that was open at some time during this wait, also a question that
+ *     was asked after the wait started;
+ *   - an answer from the admin page that no earlier wait gave to the session. This covers an
+ *     answer that came between `ask` and the start of this wait, or while no wait ran.
+ * It marks each admin-page answer that it gives as `delivered`, so the next wait does not give it
+ * again. That mark is its only write. It reads the marks again under the run lock before it
+ * writes, so two waits on one run never give the same admin-page answer. It also ends when the run
+ * is finished, when no question is open, or after `timeoutMs`.
+ */
 export async function waitForAnswer(root, runId, { timeoutMs = 0, pollMs = 2000, handleSignals = false } = {}) {
   const dir = runDir(root, runId);
   const file = path.join(dir, 'questions.jsonl');

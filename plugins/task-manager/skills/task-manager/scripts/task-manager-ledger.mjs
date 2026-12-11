@@ -48,7 +48,7 @@ import {
 } from './lib/task-manager-core.mjs';
 import { permissionSync } from './lib/task-manager-permissions.mjs';
 import { profileInfo, profileSnapshot, profileWrite } from './lib/task-manager-profile.mjs';
-import { readGateSettings, statusLine, usageGate, writeGateSettings } from './lib/task-manager-usage-gate.mjs';
+import { readGateSettings, recordUsageEvent, statusLine, usageGate, writeGateSettings } from './lib/task-manager-usage-gate.mjs';
 
 const OPTIONS = {
   run: { type: 'string' },
@@ -252,7 +252,7 @@ const COMMANDS = {
 export function main(argv, env = process.env) {
   const [command, ...rest] = argv;
   if (!command || !Object.hasOwn(COMMANDS, command)) {
-    return { code: 1, stderr: `error: unknown command ${JSON.stringify(command ?? '')}; one of ${Object.keys(COMMANDS).join(', ')}, wait, usage-listener, statusline` };
+    return { code: 1, stderr: `error: unknown command ${JSON.stringify(command ?? '')}; one of ${Object.keys(COMMANDS).join(', ')}, wait, usage-listener, statusline, usage-event` };
   }
   try {
     const { values } = parseArgs({ args: rest, options: OPTIONS, strict: true, allowPositionals: false });
@@ -314,6 +314,20 @@ export function statusLineCommand(input, env = process.env) {
   return { code: 0, stdout: statusLine(root, input) };
 }
 
+/**
+ * `usage-event`: the command of the plugin's hooks (`hooks/hooks.json`). It reads the hook input
+ * on stdin and records a usage-limit hit, or what Claude Code did at the reset. It prints nothing
+ * and always exits 0: a hook must never disturb the session.
+ */
+export function usageEventCommand(input, env = process.env) {
+  try {
+    recordUsageEvent(resolveRoot(env), input);
+  } catch {
+    // Nothing to report: the hook has no reader.
+  }
+  return { code: 0 };
+}
+
 function readStdin() {
   try {
     return readFileSync(0, 'utf8');
@@ -331,7 +345,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         ? await usageListenerCommand(argv.slice(1))
         : argv[0] === 'statusline'
           ? statusLineCommand(readStdin())
-          : main(argv);
+          : argv[0] === 'usage-event'
+            ? usageEventCommand(readStdin())
+            : main(argv);
   if (stdout) process.stdout.write(`${stdout}\n`);
   if (stderr) process.stderr.write(`${stderr}\n`);
   process.exitCode = code;

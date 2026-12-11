@@ -26,6 +26,27 @@ else
   status=1
 fi
 
+echo "== hooks =="
+# The plugin install reads hooks/hooks.json. Each command must name a script of this plugin that
+# exists, through ${CLAUDE_PLUGIN_ROOT}, and must run the ledger command that the hook needs.
+if node -e '
+  const fs = require("fs");
+  const config = JSON.parse(fs.readFileSync("hooks/hooks.json", "utf8"));
+  const commands = Object.values(config.hooks).flat().flatMap((group) => group.hooks.map((h) => h.command));
+  if (commands.length !== 2) throw new Error(`expected 2 hook commands, got ${commands.length}`);
+  for (const command of commands) {
+    const m = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)" usage-event$/.exec(command);
+    if (!m) throw new Error(`unexpected hook command: ${command}`);
+    if (!fs.existsSync(m[1])) throw new Error(`the hook runs ${m[1]}, which does not exist`);
+  }
+  if (!config.hooks.StopFailure || !config.hooks.Notification) throw new Error("StopFailure and Notification must be registered");
+'; then
+  echo "ok: hooks/hooks.json parses, and its 2 commands run the ledger"
+else
+  echo "FAIL: hooks/hooks.json"
+  status=1
+fi
+
 echo "== skill files =="
 # Every file that a skill text links to must exist. A broken link is a rule that no agent reads.
 checked=0

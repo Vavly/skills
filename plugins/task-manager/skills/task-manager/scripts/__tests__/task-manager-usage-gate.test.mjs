@@ -1,13 +1,13 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { localTime, readGateConfig, readGateSettings, statusLine, usageGate, writeGateSettings } from '../lib/task-manager-usage-gate.mjs';
+import { localTime, readGateConfig, readGateSettings, readUsageEvents, recordUsageEvent, statusLine, usageGate, writeGateSettings } from '../lib/task-manager-usage-gate.mjs';
 import { addEventCommand, initRun, listenUsage, setRun } from '../lib/task-manager-core.mjs';
-import { main, statusLineCommand, usageListenerCommand } from '../task-manager-ledger.mjs';
+import { main, statusLineCommand, usageEventCommand, usageListenerCommand } from '../task-manager-ledger.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'task-manager-ledger.mjs');
 const NOW = Date.UTC(2026, 11, 11, 10, 0, 0);
@@ -75,22 +75,27 @@ test('G3. a bad usageGate setting gives bad_config with the reason, and never ok
   }
 });
 
-test('G4. no file, a file that is not JSON, and a file with no 5-hour percent give the fault no_data, with what to fix', () => {
+test('G4. no file, a file that is not JSON, and a file with no 5-hour percent are no fault: no_numbers lets the work start', () => {
   const root = tempRoot();
   config(root, { usageGate: {} });
   const file = path.join(root, 'rate-limits.json');
-  const missing = usageGate(root, { now: NOW });
-  assert.equal(missing.reason, 'no_data');
-  assert.equal(missing.ok, false);
-  assert.match(missing.fix, /statusLine/);
-  writeFileSync(file, '{half');
-  assert.equal(usageGate(root, { now: NOW }).reason, 'no_data');
-  writeFileSync(file, JSON.stringify({ captured_at: NOW_S, rate_limits: { seven_day: { used_percentage: 10 } } }));
-  assert.equal(usageGate(root, { now: NOW }).reason, 'no_data');
-  writeFileSync(file, JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: NOW_S + 60 } } }));
-  const noCapture = usageGate(root, { now: NOW });
-  assert.equal(noCapture.reason, 'no_data');
-  assert.equal(noCapture.ok, false);
+  const cases = [
+    () => {},
+    () => writeFileSync(file, '{half'),
+    () => writeFileSync(file, JSON.stringify({ captured_at: NOW_S, rate_limits: { seven_day: { used_percentage: 10 } } })),
+    () => writeFileSync(file, JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: NOW_S + 60 } } })),
+    // With no reset time, the numbers cannot say when the window ends: they are not used.
+    () => writeFileSync(file, JSON.stringify({ captured_at: NOW_S, rate_limits: { five_hour: { used_percentage: 95 } } })),
+  ];
+  assert.equal(cases.length, 5);
+  for (const [i, make] of cases.entries()) {
+    make();
+    const result = usageGate(root, { now: NOW });
+    assert.equal(result.ok, true, `case ${i}`);
+    assert.equal(result.reason, 'no_numbers', `case ${i}`);
+    assert.equal(typeof result.note, 'string', `case ${i}`);
+    assert.equal(result.fix, undefined, `case ${i}`);
+  }
 });
 
 test('G5. below the threshold the work starts, and the result gives the numbers', () => {
@@ -119,11 +124,6 @@ test('G6. at the threshold and above, the gate stops the work and gives the resu
   }
   data(file, { pct: 89.9 });
   assert.equal(usageGate(root, { now: NOW }).reason, 'below_threshold');
-  // With no reset time in the file, nothing can wake the run: a fault, not a number to guess.
-  writeFileSync(file, JSON.stringify({ captured_at: NOW_S, rate_limits: { five_hour: { used_percentage: 95 } } }));
-  const noReset = usageGate(root, { now: NOW });
-  assert.equal(noReset.ok, false);
-  assert.equal(noReset.reason, 'no_data');
 });
 
 test('G7. the threshold of the config applies', () => {
@@ -135,17 +135,20 @@ test('G7. the threshold of the config applies', () => {
   assert.equal(usageGate(root, { now: NOW }).reason, 'below_threshold');
 });
 
-test('G8. old data is the fault stale; data of a window that already reset is a new window, where work can start', () => {
+test('G8. old numbers are no_numbers and still give their window; numbers of a window that already reset are a new window', () => {
   const root = tempRoot();
   config(root, { usageGate: { maxAgeSeconds: 600 } });
   const file = path.join(root, 'rate-limits.json');
-  data(file, { pct: 10, captured: NOW_S - 601 });
+  // Old numbers at the threshold do not stop the work: an old percent is not a fact any more.
+  data(file, { pct: 95, captured: NOW_S - 601 });
   const old = usageGate(root, { now: NOW });
-  assert.equal(old.ok, false);
-  assert.equal(old.reason, 'stale');
+  assert.equal(old.ok, true);
+  assert.equal(old.reason, 'no_numbers');
+  assert.match(old.note, /601 s old/);
+  // Its reset time is still a fact: the listener watches that window.
+  assert.equal(old.resetsAtSeconds, NOW_S + 3600);
   data(file, { pct: 10, captured: NOW_S - 600 });
   assert.equal(usageGate(root, { now: NOW }).reason, 'below_threshold');
-  assert.match(old.fix, /status line/);
   // The orchestrator wakes at the reset before the status line saves the new window.
   data(file, { pct: 100, resets: NOW_S - 1, captured: NOW_S - 10 });
   const reset = usageGate(root, { now: NOW });
@@ -265,8 +268,9 @@ test('S1. usage-gate --enable and --disable change only the usageGate key, keep 
   const on = JSON.parse(main(['usage-gate', '--enable', '--threshold', '85'], env).stdout);
   assert.equal(on.settings.enabled, true);
   assert.equal(on.settings.threshold, 85);
-  // Turning it on checks the data at once: here no status line saved any.
-  assert.equal(on.check.reason, 'no_data');
+  // Turning it on checks the data at once: here no status line saved any, and the gate still works.
+  assert.equal(on.check.reason, 'no_numbers');
+  assert.equal(on.check.ok, true);
   const saved = JSON.parse(readFileSync(path.join(root, 'config.json'), 'utf8'));
   assert.deepEqual(saved, { notify: { desktop: true }, usageGate: { file: '~/x.json', maxAgeSeconds: 300, enabled: true, threshold: 85 } });
   const off = JSON.parse(main(['usage-gate', '--disable'], env).stdout);
@@ -334,7 +338,7 @@ test('L1. the listener arms at the threshold, and ends at the reset plus 5 minut
   await new Promise((done) => setTimeout(done, 30));
   assert.equal(ended, null, 'the listener ended before the reset plus the margin');
   c.t = NOW + 3600_000 + 300_000;
-  assert.deepEqual(await listening, { reason: 'reset', armed: true, fiveHourPct: 92, resetsAt: localTime(NOW_S + 3600) });
+  assert.deepEqual(await listening, { reason: 'reset', source: 'numbers', armed: true, fiveHourPct: 92, resetsAt: localTime(NOW_S + 3600) });
 });
 
 test('L1b. a window that jumps past the threshold between two saves still wakes the run at its reset, unarmed', async () => {
@@ -353,7 +357,7 @@ test('L1b. a window that jumps past the threshold between two saves still wakes 
   await new Promise((done) => setTimeout(done, 30));
   assert.equal(ended, null, `the listener ended before the reset: ${JSON.stringify(ended)}`);
   c.t = NOW + 3600_000 + 300_000;
-  assert.deepEqual(await listening, { reason: 'reset', armed: false, fiveHourPct: 87, resetsAt: localTime(NOW_S + 3600) });
+  assert.deepEqual(await listening, { reason: 'reset', source: 'numbers', armed: false, fiveHourPct: 87, resetsAt: localTime(NOW_S + 3600) });
 });
 
 test('L1c. only a newer live listener supersedes a listener: not a resume event, not a dead marker, not an older listener', async () => {
@@ -387,7 +391,7 @@ test('L1c. only a newer live listener supersedes a listener: not a resume event,
   assert.match(left[0], /-999999-1$/);
 });
 
-test('L2. with no window to watch, no data ends the listener only after it lasts maxAgeSeconds; bad settings end it at once', async () => {
+test('L2. with no numbers and no hit, the listener waits and never reports a fault; numbers that come later arm it; bad settings end it at once', async () => {
   const root = tempRoot();
   config(root, { usageGate: { maxAgeSeconds: 600 } });
   const file = path.join(root, 'rate-limits.json');
@@ -396,26 +400,16 @@ test('L2. with no window to watch, no data ends the listener only after it lasts
   let ended = null;
   const listening = listenUsage(root, id, { pollMs: 5, now: c.now }).then((value) => (ended = value));
   await new Promise((done) => setTimeout(done, 30));
-  c.t = NOW + 599_000;
+  // A day with no status line: no fault, no end.
+  c.t = NOW + 86_400_000;
   await new Promise((done) => setTimeout(done, 30));
-  assert.equal(ended, null, 'a short gap ended the listener');
-  c.t = NOW + 600_000;
-  const missing = await listening;
-  assert.equal(missing.reason, 'no_data');
-  assert.match(missing.fix, /statusLine/);
-  // A gap that ends in time is no fault: the data comes back before the grace is over.
-  const c2 = clock(NOW);
-  ended = null;
-  const again = listenUsage(root, id, { pollMs: 5, now: c2.now }).then((value) => (ended = value));
+  assert.equal(ended, null, `the listener ended with no numbers: ${JSON.stringify(ended)}`);
+  // Then a status line saves numbers: the listener watches their window.
+  const later = NOW_S + 86_400;
+  data(file, { pct: 10, resets: later + 3600, captured: later });
   await new Promise((done) => setTimeout(done, 30));
-  c2.t = NOW + 500_000;
-  data(file, { pct: 10, resets: NOW_S + 3600, captured: NOW_S + 500 });
-  await new Promise((done) => setTimeout(done, 30));
-  c2.t = NOW + 1200_000;
-  await new Promise((done) => setTimeout(done, 30));
-  assert.equal(ended, null, `the listener ended on a gap that closed: ${JSON.stringify(ended)}`);
-  c2.t = NOW + 3600_000 + 300_000;
-  assert.equal((await again).reason, 'reset');
+  c.t = (later + 3600 + 300) * 1000;
+  assert.deepEqual(await listening, { reason: 'reset', source: 'numbers', armed: false, fiveHourPct: 10, resetsAt: localTime(later + 3600) });
   config(root, { usageGate: { threshold: 'x' } });
   assert.equal((await listenUsage(root, id, { pollMs: 5, now: () => NOW })).reason, 'bad_config');
 });
@@ -450,4 +444,155 @@ test('L4. the CLI: usage-listener needs --run, refuses a bad timeout, and prints
   const run = spawnSync(process.execPath, [CLI, 'usage-listener', '--run', id], { env: { ...process.env, ...env }, encoding: 'utf8' });
   assert.equal(run.status, 0);
   assert.equal(JSON.parse(run.stdout).reason, 'off');
+});
+
+/** The input of a hook, as Claude Code gives it on stdin. */
+const stopFailure = (error = 'rate_limit') =>
+  JSON.stringify({ session_id: 's1', hook_event_name: 'StopFailure', error, error_details: '429 Too Many Requests', last_assistant_message: 'API Error: Rate limit reached' });
+const notification = (type) => JSON.stringify({ session_id: 's1', hook_event_name: 'Notification', notification_type: type, message: 'm' });
+
+test('E1. the hook records a limit hit and the three auto-resume notifications, only while the gate is on, and nothing else', () => {
+  const root = tempRoot();
+  // Off: nothing is written, also for a real hit.
+  assert.deepEqual(recordUsageEvent(root, stopFailure(), { now: NOW }), { recorded: false, reason: 'the usage gate is off' });
+  assert.equal(existsSync(path.join(root, 'usage-events.jsonl')), false);
+  config(root, { usageGate: {} });
+  const inputs = [
+    [stopFailure(), 'limit_hit'],
+    [notification('quota_auto_resume_fired'), 'auto_resume_fired'],
+    [notification('quota_auto_resume_stale'), 'auto_resume_stale'],
+    [notification('quota_auto_resume_disabled'), 'auto_resume_disabled'],
+  ];
+  assert.equal(inputs.length, 4);
+  for (const [i, [input, event]] of inputs.entries()) assert.deepEqual(recordUsageEvent(root, input, { now: NOW + i * 1000 }), { recorded: true, event });
+  // Other errors, other notifications, other events and bad input are not usage events.
+  const ignored = [stopFailure('server_error'), notification('idle_prompt'), JSON.stringify({ hook_event_name: 'Stop' }), 'not json', '', 'null'];
+  assert.equal(ignored.length, 6);
+  for (const input of ignored) assert.equal(recordUsageEvent(root, input, { now: NOW }).recorded, false, input);
+  const events = readUsageEvents(root);
+  assert.deepEqual(events.map((e) => e.event), ['limit_hit', 'auto_resume_fired', 'auto_resume_stale', 'auto_resume_disabled']);
+  assert.deepEqual([events[0].at, events[0].session], [NOW_S, 's1']);
+  assert.match(events[0].details, /429 Too Many Requests \| API Error: Rate limit reached/);
+  // A torn line from a crash does not hide the other lines.
+  appendFileSync(path.join(root, 'usage-events.jsonl'), '{"torn');
+  assert.equal(readUsageEvents(root).length, 4);
+});
+
+test('E2. a live turn sees a hit for 2 minutes only: its own request worked, so an older hit is over', () => {
+  const root = tempRoot();
+  config(root, { usageGate: {} });
+  recordUsageEvent(root, stopFailure(), { now: NOW });
+  // An agent stopped at the limit a moment ago, while the orchestrator still worked.
+  const hit = usageGate(root, { now: NOW + 60_000 });
+  assert.equal(hit.ok, false);
+  assert.equal(hit.reason, 'limit_hit');
+  assert.equal(hit.estimated, true);
+  assert.equal(hit.resetsAtSeconds, NOW_S + 5 * 3600);
+  assert.equal(hit.resumeAt, localTime(NOW_S + 5 * 3600 + 300));
+  assert.equal(usageGate(root, { now: NOW + 120_000 }).reason, 'limit_hit');
+  // The session was closed, or auto-continue is off, and the user continues after the real reset:
+  // the turn that runs the gate proves that the API works. The run must not wait for the estimate.
+  const later = usageGate(root, { now: NOW + 121_000 });
+  assert.equal(later.ok, true);
+  assert.equal(later.reason, 'no_numbers');
+  assert.equal(usageGate(root, { now: NOW + 2 * 3600_000 }).ok, true);
+});
+
+test('E2b. the listener (not live) keeps the hit until the hit plus 5 hours, the latest reset possible, for its wake time', () => {
+  const root = tempRoot();
+  config(root, { usageGate: {} });
+  recordUsageEvent(root, stopFailure(), { now: NOW });
+  assert.equal(usageGate(root, { now: NOW + 3600_000, live: false }).reason, 'limit_hit');
+  assert.equal(usageGate(root, { now: (NOW_S + 5 * 3600 - 1) * 1000, live: false }).reason, 'limit_hit');
+  // At the latest reset the hit is over, and with no numbers the work can start.
+  assert.equal(usageGate(root, { now: (NOW_S + 5 * 3600) * 1000, live: false }).reason, 'no_numbers');
+});
+
+test('E3. numbers whose window holds the hit give its real reset; Claude Code continuing, or a reset in a sleep, ends the hit', () => {
+  const root = tempRoot();
+  config(root, { usageGate: {} });
+  const file = path.join(root, 'rate-limits.json');
+  data(file, { pct: 97, resets: NOW_S + 1800, captured: NOW_S - 1200 });
+  recordUsageEvent(root, stopFailure(), { now: NOW });
+  const known = usageGate(root, { now: NOW + 60_000 });
+  assert.deepEqual([known.reason, known.estimated, known.resetsAtSeconds], ['limit_hit', false, NOW_S + 1800]);
+  // Numbers of a window that ends more than 5 hours after the hit do not hold it.
+  data(file, { pct: 10, resets: NOW_S + 6 * 3600, captured: NOW_S - 1200 });
+  assert.equal(usageGate(root, { now: NOW + 60_000 }).estimated, true);
+  for (const type of ['quota_auto_resume_fired', 'quota_auto_resume_stale']) {
+    const fresh = tempRoot();
+    config(fresh, { usageGate: {} });
+    recordUsageEvent(fresh, stopFailure(), { now: NOW });
+    recordUsageEvent(fresh, notification(type), { now: NOW + 3600_000 });
+    assert.equal(usageGate(fresh, { now: NOW + 3601_000 }).reason, 'no_numbers', type);
+  }
+  // "disabled" says that Claude Code will not continue: the window did not reset, the hit stays.
+  const disabled = tempRoot();
+  config(disabled, { usageGate: {} });
+  recordUsageEvent(disabled, stopFailure(), { now: NOW });
+  recordUsageEvent(disabled, notification('quota_auto_resume_disabled'), { now: NOW + 1000 });
+  assert.equal(usageGate(disabled, { now: NOW + 2000 }).reason, 'limit_hit');
+  // An auto-resume before a later hit does not end that hit.
+  recordUsageEvent(disabled, notification('quota_auto_resume_fired'), { now: NOW + 3000 });
+  recordUsageEvent(disabled, stopFailure(), { now: NOW + 4000 });
+  assert.equal(usageGate(disabled, { now: NOW + 5000 }).reason, 'limit_hit');
+});
+
+test('E4. the listener arms on a hit with no numbers, drops the wake when Claude Code continued, and wakes at once after a reset in a sleep', async () => {
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  // No numbers: it wakes at the latest reset, the hit plus 5 hours, plus the margin.
+  const root = tempRoot();
+  config(root, { usageGate: {} });
+  const id = newRunIn(root);
+  const c = clock(NOW);
+  let ended = null;
+  const listening = listenUsage(root, id, { pollMs: 5, now: c.now }).then((value) => (ended = value));
+  await wait(20);
+  recordUsageEvent(root, stopFailure(), { now: NOW });
+  await wait(20);
+  c.t = (NOW_S + 5 * 3600 + 299) * 1000;
+  await wait(20);
+  assert.equal(ended, null, 'the listener woke before the latest reset plus the margin');
+  c.t = (NOW_S + 5 * 3600 + 300) * 1000;
+  assert.deepEqual(await listening, { reason: 'reset', source: 'hit', armed: true, resetsAt: localTime(NOW_S + 5 * 3600), estimated: true });
+  // Claude Code continued the session: no second wake for that hit.
+  const fired = tempRoot();
+  config(fired, { usageGate: {} });
+  const id2 = newRunIn(fired);
+  const c2 = clock(NOW);
+  let ended2 = null;
+  recordUsageEvent(fired, stopFailure(), { now: NOW });
+  const second = listenUsage(fired, id2, { pollMs: 5, now: c2.now }).then((value) => (ended2 = value));
+  await wait(20);
+  recordUsageEvent(fired, notification('quota_auto_resume_fired'), { now: NOW + 3600_000 });
+  await wait(20);
+  c2.t = (NOW_S + 5 * 3600 + 300) * 1000;
+  await wait(20);
+  assert.equal(ended2, null, `the listener woke for a hit that Claude Code already continued: ${JSON.stringify(ended2)}`);
+  setRun(fired, id2, [['state', 'finished']]);
+  assert.deepEqual(await second, { reason: 'run_finished' });
+  // The limit reset while the computer slept: the session waits for a key, so wake it now.
+  const stale = tempRoot();
+  config(stale, { usageGate: {} });
+  const id3 = newRunIn(stale);
+  recordUsageEvent(stale, stopFailure(), { now: NOW });
+  const third = listenUsage(stale, id3, { pollMs: 5, now: () => NOW + 60_000 });
+  await wait(20);
+  recordUsageEvent(stale, notification('quota_auto_resume_stale'), { now: NOW + 30_000 });
+  const woke = await third;
+  assert.deepEqual([woke.reason, woke.source], ['reset', 'hit']);
+});
+
+test('E5. the CLI: usage-event reads the hook input on stdin, prints nothing, and exits 0 also on bad input', () => {
+  const root = tempRoot();
+  config(root, { usageGate: {} });
+  const env = { ...process.env, TASK_MANAGER_RUNS: root };
+  for (const input of [stopFailure(), 'not json', '']) {
+    const run = spawnSync(process.execPath, [CLI, 'usage-event'], { input, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, input);
+    assert.equal(run.stdout, '', input);
+    assert.equal(run.stderr, '', input);
+  }
+  assert.deepEqual(readUsageEvents(root).map((e) => e.event), ['limit_hit']);
+  assert.deepEqual(usageEventCommand(stopFailure(), { TASK_MANAGER_RUNS: 'relative/root' }), { code: 0 });
 });

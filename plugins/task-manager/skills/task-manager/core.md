@@ -502,22 +502,33 @@ Stack run only: the final merge order is the order at the end of the run. Phase 
 
 The user's plan has a **5-hour usage window**: a limit on the use in each 5 hours. A long run can
 fill it. Then every agent stops in the middle of its work, and you stop too, because your agents
-use the same account. The usage gate has two parts:
+use the same account. The usage gate has these parts:
 
-- **The gate** checks the window before new work starts. Near the limit, no new work starts, and
-  the work in progress continues.
-- **The listener** is a background command. It uses no API, so it still runs when the limit stops
-  you. It watches the current window, and it ends 5 minutes after the reset of that window,
-  whatever the percent: the window can reach the limit between two saves of the numbers. The
-  harness then starts you again, and you continue the run.
+- **The gate** checks the window before new work starts. Near the limit, and after a limit hit,
+  no new work starts. The work in progress continues.
+- **Claude Code itself** waits at a usage limit, and continues your session after the reset
+  (when the user did not turn this off). It does not continue your agents: you do that.
+- **The listener** is a background command, for the cases where Claude Code does not continue
+  you. It uses no API, so it still runs when the limit stops you. It watches the current window,
+  and it ends 5 minutes after the reset of that window: the harness then starts you again.
+- **The hooks** of the plugin record each limit hit, and what Claude Code did at the reset. They
+  need no setup.
 
 **The setting is the user's.** The user turns the gate on or off one time, for all runs
 (`/task-manager usage-gate`). A run never changes it. `L usage-gate` with no option prints
 `settings` and `check`. When `check.reason` is `off`, skip this whole section.
 
-**The numbers.** The session cannot read `/usage`. The status line of Claude Code gets the
-numbers, and saves them to a file (the README, "The usage gate"). With the gate on, a missing
-number is a **fault** of the setup: never guess a number, and never ask the user for one.
+**Two sources.** The session cannot read `/usage`. Never guess a number, and never ask the user
+for one.
+
+- **The hooks** record each limit hit, with no setup. Right after a hit, the gate stops new
+  work, and the run pauses until the reset. The listener takes the latest reset possible when it
+  has no numbers: the hit plus 5 hours. When you run again earlier, your own request worked, so
+  the hit is over.
+- **The numbers**: a status line saves the percent and the reset time (the README, "The usage
+  gate"). Only with them does the gate stop new work before the limit, at the threshold. A plugin
+  cannot set a status line, so the numbers can be missing. That is not a fault: the gate says
+  `no_numbers`, and the hooks still protect the run.
 
 **Start the listener.** Run `L usage-listener --run <id>` as a background command, with no
 `--timeout`. Do it before the first new work of the run in this session: in Phase 1 before the
@@ -546,22 +557,24 @@ Record it as usual, but run the gate before its action when the action is new wo
 | `off` | true | The gate is off. Start the work. |
 | `below_threshold` | true | Start the work. |
 | `new_window` | true | The window reset, and the status line has not saved the new one yet. Start the work. |
-| `near_limit` | false | Start no new work. Pause at the limit (below). |
-| `no_data`, `stale`, `bad_config` | false | A fault. Start no new work. Stop for the fault (below). |
+| `no_numbers` | true | No current numbers. Start the work. At the first `no_numbers` of the run in this session, tell the user in one line that the gate stops new work only after a limit hit, and that a status line adds the stop before the limit (the README). |
+| `near_limit` | false | The numbers are at the threshold. Start no new work. Pause at the limit (below). |
+| `limit_hit` | false | A hook recorded a limit hit in the last 2 minutes: an agent stopped at the limit a moment ago. Start no new work. Pause at the limit (below). `estimated: true`: the reset is the latest possible. An older hit does not count here: your own request worked after it, so the API answers again. |
+| `bad_config` | false | A fault. Start no new work. Stop for the fault (below). |
 
 **Pause at the limit.**
 
 1. Let the work in progress continue. Run the gate again at the next stop point. Do the steps
    below when no agent works.
-2. Record it: `L event --type note --summary "usage gate: <fiveHourPct>% of the 5-hour window,
-   resets <resetsAt>"`.
+2. Record it: `L event --type note --summary "usage gate: <reason>, resets <resetsAt>"`. Add
+   the percent when the gate gives `fiveHourPct`.
 3. Run `L run --set state=paused --set nextStep="usage gate: after <resumeAt>, run the gate
    again, then <the next step>"`.
 4. Make sure that a listener runs for the run. It watches this window already. If none runs (it
    ended, or this is a new session), start it.
-5. Tell the user the percent, the reset time, and `resumeAt`: the time when the listener starts
-   you again. Say that this needs the session to stay open. Give the other way:
-   `/task-manager resume <run id>` after the reset.
+5. Tell the user the reason, the reset time (say when it is the latest possible), and
+   `resumeAt`: the latest time when the listener starts you again. Say that this needs the
+   session to stay open. Give the other way: `/task-manager resume <run id>` after the reset.
 
 **Stop for a fault.**
 
@@ -576,27 +589,31 @@ Record it as usual, but run the gate before its action when the action is new wo
 When the user continues, run `L run --set state=active`, and run the gate again. A fault that is
 still there stops the run again. When the gate is `ok`, start the listener again.
 
+**Continue after the reset.** Two things can start you again after a usage limit: Claude Code
+itself (it tells you to continue the task that the limit stopped), or the end of the listener
+with `reset`. Both mean that this session still drives the run. The run can be `active` with no
+agent at work: the limit stopped everything before anybody could pause it. Do these steps:
+
+1. For each agent that stopped at the usage limit (below), send it a message (`SendMessage`) to
+   continue from where it stopped. Send it one time only: an agent that you told already is not
+   stopped any more. Run no gate before that message: the agent continues its own work.
+2. If the run is `paused` with a next step that starts with "usage gate:", run
+   `L run --set state=active`, run the gate again, and do the next step.
+3. If the run is `active`, no agent works, and no agent stopped at the limit, continue the loop
+   at the next step.
+4. Make sure that the listener runs: start it again after its `reset`. When nothing of steps 1
+   to 3 applied, say nothing to the user: the listener ends at each reset, also when the window
+   never came near the limit, and a second start after Claude Code continued you finds nothing.
+
 **When the listener ends.** Read its `reason`:
 
-- `reset`: the window that it watched reset. No newer listener took over, so this session still
-  drives the run. The run can be `active` with no agent at work: the limit stopped everything
-  before anybody could pause it.
-  1. For each agent that stopped at the usage limit (below), send it a message (`SendMessage`)
-     to continue from where it stopped. Run no gate before that message: the agent continues its
-     own work.
-  2. If the run is `paused` with a next step that starts with "usage gate:", run
-     `L run --set state=active`, run the gate again, and do the next step.
-  3. If the run is `active`, no agent works, and no agent stopped at the limit, continue the
-     loop at the next step.
-  4. Start the listener again. When nothing of steps 1 to 3 applied, say nothing to the user:
-     the listener ends at each reset, also when the window never came near the limit.
+- `reset`: the window that it watched reset (`source`: `numbers` or `hit`). Continue after the
+  reset (above).
 - `superseded`: a newer listener of the run took over. Do nothing for this end, and start no
   listener. If you started the newer listener yourself (for example at a resume in this
   session), continue the run as before. Else another session drives the run now: do nothing
   more in this session, and say so in one line.
-- `no_data`, `stale`, `bad_config`: a fault, with no window to watch. A short gap is not a fault:
-  the listener waits `maxAgeSeconds` first. Stop for the fault (above). Start no listener until
-  the user continues.
+- `bad_config`: a fault. Stop for the fault (above). Start no listener until the user continues.
 - `off`: the user turned the gate off. Start no listener.
 - `run_finished`: start no listener.
 - `timeout`: start the listener again.
@@ -607,12 +624,12 @@ gate cannot prevent all of these: an agent that started below the threshold can 
 
 - Do not launch a new agent for the layer, and do not count the stop as a failed check. The work
   of the agent is saved.
-- Your own turn usually stops at the limit too. Then you can run no command: the listener starts
-  you again after the reset, and you do the steps of `reset` above. When your turn does not stop,
-  record `L event --layer <layer> --type note --summary "usage limit: <agent id> stopped, resets
-  <time>"`, start no new agent, and wait for the listener.
-- If no listener runs (a fault, or no terminal), nothing starts you again. The run waits for the
-  user.
+- Your own turn usually stops at the limit too. Then you can run no command. After the reset,
+  Claude Code or the listener starts you again: "Continue after the reset" (above). When your
+  turn does not stop, record `L event --layer <layer> --type note --summary "usage limit: <agent
+  id> stopped, resets <time>"`, start no new agent, and wait for the reset.
+- If Claude Code does not continue you and no listener runs (no terminal, or a fault), nothing
+  starts you again. The run waits for the user.
 - A new session cannot send a message to an agent of an earlier session: "Resume", step 5,
   launches a new agent in its place.
 
@@ -722,7 +739,8 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Start a session with no terminal, for the admin page | `L start-session --run <id> [--even-if-active]`. Only the admin page runs it, and only with the user's setting. Do not run it yourself. |
 | What one agent used, when it returns | `L usage [--layer <layer>] --role --agent --model --tokens --tool-uses --duration-ms [--cost]`. `--layer` is required for an implementer and a reviewer. With no `--layer`, the record is for the run: a restacker or a verifier. A finished run accepts it. |
 | Check the 5-hour usage window before new work ("The usage gate") | `L usage-gate`. It takes no `--run`, and writes nothing. It prints `{"settings", "check"}`; `check` is `{"ok", "reason", "threshold", ...}`. Only the user's `/task-manager usage-gate` mode gives `--enable [--threshold <n>]` or `--disable`. |
-| The usage listener, in the background ("The usage gate") | `L usage-listener --run <id> [--timeout <seconds>]`. It writes only its marker file in `usage-listeners/` of the run folder, while it runs. It prints `{"reason", ...}` and ends. `reason` is `reset` (with `armed`: the window reached the threshold), `superseded` (a newer listener of the run took over), a fault (`no_data`, `stale`, `bad_config`, with `fix`), `off`, `run_finished` or `timeout`. |
+| The usage listener, in the background ("The usage gate") | `L usage-listener --run <id> [--timeout <seconds>]`. It writes only its marker file in `usage-listeners/` of the run folder, while it runs. It prints `{"reason", ...}` and ends. `reason` is `reset` (with `source`: `numbers` or `hit`, and `armed`: the window reached the threshold or the limit), `superseded` (a newer listener of the run took over), the fault `bad_config` (with `fix`), `off`, `run_finished` or `timeout`. |
+| A usage-limit event, from the plugin's hooks (no orchestrator step) | `L usage-event` reads the hook input on stdin, and appends to `usage-events.jsonl` in the runs root while the gate is on. It prints nothing and exits 0. Do not run it yourself. |
 | Test the user's notification settings | `L notify-test`. It sends one test notification in place, and prints what each sender did. `L` sends the real notifications itself, after `ask`, `park` and a change to `paused` or `finished`: you run no command for them. |
 | Wait for an answer, in the background | `L wait --run <id> [--timeout <seconds>]`. It prints `{"answered": [{id, layer, answer, via}], "reason"}` and ends. `reason` is `answered`, `no_open_question`, `run_finished` or `timeout`. |
 | Park a layer, and resume it | `L park --layer (--question [--option --pros --cons ... [--recommend] \| --option ... --authorization] [--session-only] \| --id) --tip`, `L unpark --layer --base --base-tip --head [--last-reviewed]` |
