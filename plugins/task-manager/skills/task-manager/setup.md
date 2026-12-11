@@ -70,3 +70,9 @@ Do these steps after the profile is written. They have their own letters, N1 to 
   nothing, and stop here.
 - **N4.** Run `node <skill>/scripts/task-manager-ledger.mjs notify-test`. Tell the user what each sender
    did. If a sender failed, give its reason, and do not try a different command yourself.
+
+## The usage gate
+
+The usage gate is not part of setup. It is a setting of the user for all runs:
+`/task-manager usage-gate` ("Usage gate" in `SKILL.md`). If the user asks about it here, give
+that command.

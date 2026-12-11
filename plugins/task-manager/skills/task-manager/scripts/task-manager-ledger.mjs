@@ -44,9 +44,11 @@ import {
   startSession,
   unpark,
   waitForAnswer,
+  listenUsage,
 } from './lib/task-manager-core.mjs';
 import { permissionSync } from './lib/task-manager-permissions.mjs';
 import { profileInfo, profileSnapshot, profileWrite } from './lib/task-manager-profile.mjs';
+import { readGateSettings, statusLine, usageGate, writeGateSettings } from './lib/task-manager-usage-gate.mjs';
 
 const OPTIONS = {
   run: { type: 'string' },
@@ -107,6 +109,9 @@ const OPTIONS = {
   expect: { type: 'string' },
   snapshot: { type: 'boolean' },
   'run-rules': { type: 'string' },
+  enable: { type: 'boolean' },
+  disable: { type: 'boolean' },
+  threshold: { type: 'string' },
 };
 
 function need(values, name) {
@@ -204,6 +209,21 @@ const COMMANDS = {
   usage: (v, root) =>
     addUsage(root, need(v, 'run'), { layer: v.layer, role: need(v, 'role'), agent: v.agent, model: v.model, tokens: v.tokens, toolUses: v['tool-uses'], durationMs: v['duration-ms'], cost: v.cost }),
   'notify-test': (v, root) => notifyTest(root),
+  'usage-gate': (v, root, env) => {
+    if (v.enable && v.disable) throw new LedgerError('give --enable or --disable, not both');
+    if (v.threshold !== undefined && !v.enable) throw new LedgerError('--threshold goes with --enable');
+    if (!v.enable && !v.disable) return { settings: readGateSettings(root), check: usageGate(root) };
+    // The gate is a setting of the user for all runs: a session that nobody watches never changes it.
+    if (env.TASK_MANAGER_NO_TERMINAL === '1') throw new LedgerError('a session with no terminal cannot change the usage gate; the user changes it in a session');
+    const threshold = v.threshold === undefined ? undefined : Number(v.threshold);
+    let settings;
+    try {
+      settings = writeGateSettings(root, { enable: Boolean(v.enable), threshold });
+    } catch (error) {
+      throw new LedgerError(error.message);
+    }
+    return { settings, check: usageGate(root) };
+  },
   'start-session': (v, root) => startSession(root, need(v, 'run'), { evenIfActive: v['even-if-active'] }),
   show: (v, root) => (v.layer ? showLayer(root, need(v, 'run'), v.layer) : show(root, need(v, 'run'))),
   profile: (v, root, env) => {
@@ -232,7 +252,7 @@ const COMMANDS = {
 export function main(argv, env = process.env) {
   const [command, ...rest] = argv;
   if (!command || !Object.hasOwn(COMMANDS, command)) {
-    return { code: 1, stderr: `error: unknown command ${JSON.stringify(command ?? '')}; one of ${Object.keys(COMMANDS).join(', ')}, wait` };
+    return { code: 1, stderr: `error: unknown command ${JSON.stringify(command ?? '')}; one of ${Object.keys(COMMANDS).join(', ')}, wait, usage-listener, statusline` };
   }
   try {
     const { values } = parseArgs({ args: rest, options: OPTIONS, strict: true, allowPositionals: false });
@@ -262,9 +282,56 @@ export async function waitCommand(rest, env = process.env) {
   }
 }
 
+/**
+ * `usage-listener --run <id> [--timeout <seconds>]`: the listener of the usage gate. Like `wait`,
+ * it does not end at once: the orchestrator runs it as a background command.
+ */
+export async function usageListenerCommand(rest, env = process.env) {
+  try {
+    const { values } = parseArgs({ args: rest, options: OPTIONS, strict: true, allowPositionals: false });
+    const seconds = values.timeout === undefined ? 0 : Number(values.timeout);
+    if (!Number.isFinite(seconds) || seconds < 0) throw new LedgerError(`--timeout must be a number of seconds; got ${JSON.stringify(values.timeout)}`);
+    const result = await listenUsage(resolveRoot(env), need(values, 'run'), { timeoutMs: seconds * 1000, handleSignals: true });
+    return { code: 0, stdout: JSON.stringify(result) };
+  } catch (error) {
+    if (error instanceof LedgerError || error?.code?.startsWith?.('ERR_PARSE_ARGS')) return { code: 1, stderr: `error: ${error.message}` };
+    throw error;
+  }
+}
+
+/**
+ * `statusline`: the command of the Claude Code status line. It reads the status line JSON on
+ * stdin, saves the rate limits for `usage-gate`, and prints one line. It always exits 0: a status
+ * line that fails shows nothing.
+ */
+export function statusLineCommand(input, env = process.env) {
+  let root;
+  try {
+    root = resolveRoot(env);
+  } catch {
+    return { code: 0, stdout: 'usage: n/a' };
+  }
+  return { code: 0, stdout: statusLine(root, input) };
+}
+
+function readStdin() {
+  try {
+    return readFileSync(0, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const argv = process.argv.slice(2);
-  const { code, stdout, stderr } = argv[0] === 'wait' ? await waitCommand(argv.slice(1)) : main(argv);
+  const { code, stdout, stderr } =
+    argv[0] === 'wait'
+      ? await waitCommand(argv.slice(1))
+      : argv[0] === 'usage-listener'
+        ? await usageListenerCommand(argv.slice(1))
+        : argv[0] === 'statusline'
+          ? statusLineCommand(readStdin())
+          : main(argv);
   if (stdout) process.stdout.write(`${stdout}\n`);
   if (stderr) process.stderr.write(`${stderr}\n`);
   process.exitCode = code;

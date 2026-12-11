@@ -50,7 +50,7 @@ command needs a branch or a SHA, give the word `none`: `base=none`, `baseTip=non
 
 ## The loop
 
-**R-A. Worker.** Check the tree (rule 1). Launch a `general-purpose` agent in the background,
+**R-A. Worker.** Run the usage gate ("The usage gate" in `core.md`). Check the tree (rule 1). Launch a `general-purpose` agent in the background,
 with the `model` and `effort` of the layer's tier. Its prompt contains:
 
 - "You are the WORKER for report layer `<layer>`. First read and follow every rule in the section

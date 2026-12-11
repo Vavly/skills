@@ -34,6 +34,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { configPath, notify, notifyNow } from './task-manager-notify.mjs';
+import { GATE_DEFAULTS, GATE_FAULTS, RESUME_MARGIN_SECONDS, localTime, readGateConfig, usageGate } from './task-manager-usage-gate.mjs';
 
 export const SCHEMA = 1;
 
@@ -1736,6 +1737,10 @@ const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const IDLE_MS = 60 * 60 * 1000;
 
 const watchersDir = (dir) => path.join(dir, 'watchers');
+/** The marker files of the usage listeners of a run, one for each listener that runs. */
+const listenersDir = (dir) => path.join(dir, 'usage-listeners');
+/** Orders two listeners of one process that start in the same millisecond. */
+let listenerCount = 0;
 const sessionFile = (dir) => path.join(dir, 'session.json');
 
 function readJsonOrNull(file) {
@@ -1939,6 +1944,102 @@ const isAnswered = (q) => q.answer !== null && q.answer !== undefined;
  * writes, so two waits on one run never give the same admin-page answer. It also ends when the run
  * is finished, when no question is open, or after `timeoutMs`.
  */
+/**
+ * The usage listener of a run: a background command that the orchestrator keeps running while
+ * the usage gate is on. It needs no API, so it still runs when the usage limit stops every agent
+ * and the orchestrator itself. It watches the current 5-hour window, and ends at the reset of that
+ * window plus a margin, whatever the percent: a window can reach the limit between two saves of
+ * the status line. The harness then starts the orchestrator again. It writes only its marker
+ * file in `usage-listeners/` of the run folder, while it runs. Reasons:
+ * - `reset`: the watched window reset. `armed` is true when the listener saw the threshold;
+ * - `superseded`: a newer listener of the run is alive, in this session or in another: it watches
+ *   now. Each listener has a marker file in `usage-listeners/` while it runs. A session with no
+ *   terminal starts no listener, so it never supersedes one;
+ * - a fault (`no_data`, `stale`, `bad_config`): with no window to watch, the setup is broken.
+ *   `bad_config` ends it at once; the other two only after they last `maxAgeSeconds`, so that a
+ *   short gap (a laptop that slept) is not a fault;
+ * - `off`: the user turned the gate off;
+ * - `run_finished`: the run is closed;
+ * - `timeout`: `timeoutMs` passed first.
+ */
+export async function listenUsage(root, runId, { timeoutMs = 0, pollMs = 15000, now = () => Date.now(), handleSignals = false, alive = processAlive } = {}) {
+  const dir = runDir(root, runId);
+  readRunJson(dir);
+  const markers = listenersDir(dir);
+  // The order of the listeners uses the real time, also when a test gives its own clock. The name
+  // also orders two listeners that start in the same millisecond.
+  const me = { started: Date.now(), name: `${Date.now()}-${process.pid}-${(listenerCount += 1)}` };
+  const marker = path.join(markers, me.name);
+  // A closed session ends its background commands with a signal, and `finally` does not run then.
+  const onSignal = (signal) => {
+    rmSync(marker, { force: true });
+    process.exit(128 + (signal === 'SIGINT' ? 2 : signal === 'SIGHUP' ? 1 : 15));
+  };
+  const signals = handleSignals ? ['SIGTERM', 'SIGINT', 'SIGHUP'] : [];
+  for (const signal of signals) process.once(signal, onSignal);
+  mkdirSync(markers, { recursive: true });
+  writeFileSync(marker, JSON.stringify({ pid: process.pid, lstart: processStart(process.pid) ?? null, started: me.started }));
+  try {
+    return await listen();
+  } finally {
+    rmSync(marker, { force: true });
+    for (const signal of signals) process.off(signal, onSignal);
+  }
+
+  /** True when a newer listener of this run is alive. A marker of a dead process does not count. */
+  function newerListener() {
+    for (const name of readdirSync(markers)) {
+      if (name === me.name) continue;
+      const other = readJsonOrNull(path.join(markers, name));
+      if (!other || !alive(other.pid, other.lstart)) continue;
+      if (other.started > me.started || (other.started === me.started && name > me.name)) return true;
+    }
+    return false;
+  }
+
+  async function listen() {
+  const started = now();
+  let watch = null;
+  let faultSince = null;
+  for (;;) {
+    if (readRunJson(dir).state === 'finished') return { reason: 'run_finished' };
+    if (newerListener()) return { reason: 'superseded' };
+    const t = now();
+    const gate = usageGate(root, { now: t });
+    if (gate.reason === 'off') return { reason: 'off' };
+    if (gate.reason === 'bad_config' && watch === null) return { reason: 'bad_config', error: gate.error, fix: gate.fix };
+    const tSeconds = t / 1000;
+    if (gate.resetsAtSeconds !== undefined && gate.resetsAtSeconds > tSeconds) {
+      if (watch === null || gate.resetsAtSeconds > watch.resetsAtSeconds + 60) {
+        // A first window, or a later one: a window that ended before was already a wake.
+        watch = { resetsAtSeconds: gate.resetsAtSeconds, armed: false, fiveHourPct: gate.fiveHourPct };
+      }
+      if (Math.abs(gate.resetsAtSeconds - watch.resetsAtSeconds) <= 60) {
+        watch.fiveHourPct = Math.max(watch.fiveHourPct, gate.fiveHourPct);
+        if (gate.fiveHourPct >= gate.threshold) watch.armed = true;
+      }
+    }
+    if (watch === null && GATE_FAULTS.includes(gate.reason)) {
+      faultSince ??= t;
+      const grace = (readGateConfig(root)?.maxAgeSeconds ?? GATE_DEFAULTS.maxAgeSeconds) * 1000;
+      if (t - faultSince >= grace) return { reason: gate.reason, ...(gate.note ? { note: gate.note } : {}), fix: gate.fix };
+    } else {
+      faultSince = null;
+    }
+    const wakeMs = watch === null ? null : (watch.resetsAtSeconds + RESUME_MARGIN_SECONDS) * 1000;
+    if (wakeMs !== null && t >= wakeMs) {
+      return { reason: 'reset', armed: watch.armed, fiveHourPct: watch.fiveHourPct, resetsAt: localTime(watch.resetsAtSeconds) };
+    }
+    if (timeoutMs > 0 && t - started >= timeoutMs) return { reason: 'timeout' };
+    // Sleep to the wake time itself when it is near: the signal must not come up to one poll late.
+    const limits = [pollMs];
+    if (wakeMs !== null) limits.push(wakeMs - t);
+    if (timeoutMs > 0) limits.push(started + timeoutMs - t);
+    await new Promise((done) => setTimeout(done, Math.max(1, Math.min(...limits))));
+  }
+  }
+}
+
 export async function waitForAnswer(root, runId, { timeoutMs = 0, pollMs = 2000, handleSignals = false } = {}) {
   const dir = runDir(root, runId);
   const file = path.join(dir, 'questions.jsonl');

@@ -2,7 +2,7 @@
 name: task-manager
 description: Use only when the user gives one or more tasks and asks for subagents to do them under an orchestrator, each task with a separate reviewer — code changes end as reviewed pull requests (stacked, or each on the default branch), and investigations, plans, debug sessions, code executions and information searches end as reviewed reports. Also resumes a run, adds tasks to a run, takes more changes on a task, cleans up after a merge, writes the project profile (setup) and starts the local dashboard of all runs (admin).
 disable-model-invocation: true
-argument-hint: <tasks> | from-issues <filter> | preview <tasks> | resume [<run-id>] | add <run-id> <tasks> | changes <run-id> <task> <what> | merged <run-id> <task> | setup [update] | admin [stop] [--port <n>] [--root <dir>]
+argument-hint: <tasks> | from-issues <filter> | preview <tasks> | resume [<run-id>] | add <run-id> <tasks> | changes <run-id> <task> <what> | merged <run-id> <task> | setup [update] | usage-gate [on [<threshold>] | off] | admin [stop] [--port <n>] [--root <dir>]
 ---
 
 # Task manager
@@ -31,6 +31,7 @@ The arguments select the mode. Read only the files of your mode, each one in ful
 | `changes <run-id> <task> <what>` | More changes on a task that has its outcome | [core.md](core.md). Then, by the task: a report task: [report-tasks.md](report-tasks.md), "More changes on a delivered report". A `pr` task of a tasks run: [independent.md](independent.md), "More changes on an open PR". A `pr` layer of a stack run: [stack.md](stack.md), "More changes on a layer of the stack". |
 | `merged <run-id> <task>` | The user merged a PR | [core.md](core.md). A tasks run: [independent.md](independent.md), "Cleanup after a merge". A stack run: [stack.md](stack.md), "The user merged a PR of the stack". |
 | `setup [update]` | Write the repository profile, which every clone of the repository reads | [setup.md](setup.md) only |
+| `usage-gate [on [<threshold>] \| off]` | Show, turn on or turn off the usage gate, for all runs | "Usage gate" below only |
 | `admin [stop] [--port <n>] [--root <dir>]` | Start the dashboard of all runs and open it in the browser, or stop it | [admin.md](admin.md) only |
 
 ## Outcomes
@@ -74,6 +75,26 @@ If the working directory is not such a repository, the run can have report tasks
 user this before Phase 0, and in Phase 0 skip the git steps and the GitHub steps.
 `report-tasks.md` ("With no git repository") gives the other steps to skip.
 
+
+## Usage gate
+
+`/task-manager usage-gate` is the one place where the usage gate changes. It is a setting of the
+user for all runs: a run never changes it. The word `usage-gate` selects this mode only as the
+first word of the arguments. `L` is `node "<skill>/scripts/task-manager-ledger.mjs"`.
+
+1. Run the command of the arguments, in the foreground:
+   - no more words: `L usage-gate`;
+   - `on`: `L usage-gate --enable`. With a number after `on`: `L usage-gate --enable --threshold <n>`;
+   - `off`: `L usage-gate --disable`;
+   - any other word: tell the user the three forms, and stop.
+2. Tell the user `settings`: on or off, the threshold, and the data file.
+3. Tell the user `check.reason`, when the gate is on:
+   - `below_threshold`, `near_limit` or `new_window`: the data works. Give the percent and the
+     reset time.
+   - `no_data`, `stale` or `bad_config`: the gate is on, but it cannot work. Give `note` or
+     `error`, and `fix`. Say that each run stops before new work until this is fixed. Do not
+     change the user's Claude Code settings yourself.
+4. On an error of `L`, give it to the user. Do not edit `config.json` yourself.
 
 ## Tasks from issues
 
