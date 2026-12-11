@@ -50,6 +50,7 @@ There is one skill, `task-manager`. It starts only when you invoke it
 /task-manager changes <run-id> l2 "also cover the empty state"
 /task-manager merged <run-id> l2
 /task-manager setup
+/task-manager usage-gate on
 /task-manager admin
 /task-manager admin stop
 ```
@@ -198,6 +199,61 @@ With no file, nothing is sent. The file is per user and per machine, not per pro
 `/task-manager setup` can write it. A sender that fails never stops a run: test the settings with
 `node skills/task-manager/scripts/task-manager-ledger.mjs notify-test`, which reports each sender.
 
+## The usage gate
+
+A long run can fill the 5-hour usage window of your plan. Then every agent stops in the middle of
+its work, and the orchestrator stops too, because it uses the same account. The usage gate keeps
+a run going across the limit, with no message from you:
+
+- **The gate.** Before each new task, restack or resume, the orchestrator checks the window. At
+  the threshold (90 % by default) or more, no new task starts. The tasks in work continue: their
+  agents keep their context.
+- **The listener.** At the start of a run, the orchestrator starts `task-manager ledger
+  usage-listener` in the background. It uses no API, so it still runs when the limit stops every
+  agent. It ends 5 minutes after each reset of the window, also when the window never came near
+  the limit: the limit can hit between two saves of the numbers. The session then starts again by
+  itself: the orchestrator tells each agent that the limit stopped to continue, and it starts the
+  next task. When nothing waits, it only starts the listener again.
+
+The listener needs the session to stay open. When you close it, run `/task-manager resume
+<run-id>` after the reset. When you resume a run in a new session, that session starts its own
+listener, and the listener of the old session ends: only one session drives the run.
+
+**Turn it on one time, for all runs.** The setting is yours, not a part of a run:
+
+```
+/task-manager usage-gate on        # on, with the threshold 90, or the threshold you set before
+/task-manager usage-gate on 80     # on, with the threshold 80
+/task-manager usage-gate off       # off; the threshold stays for a later "on"
+/task-manager usage-gate           # show the setting, and check the data
+```
+
+**The numbers come from the status line.** A session cannot read `/usage`, but the status line of
+Claude Code gets the same numbers. So the gate needs a status line that saves them. The plugin
+has one. Put it in your user settings (`~/.claude/settings.json`), with the launcher on your PATH
+(see "The dashboard"):
+
+```json
+{ "statusLine": { "type": "command", "command": "task-manager statusline", "refreshInterval": 60 } }
+```
+
+It shows `5h 28% (resets 16:10) · week 41% (resets 12-16 21:00)`. Keep one Claude Code session
+open where the status line shows.
+
+**No number is a fault.** With the gate on and no current number, the orchestrator does not guess
+and does not ask you for one. It starts no new task, lets the tasks in work finish, pauses the
+run, and tells you what to fix. The listener ends with the same fault, so you learn it early.
+`/task-manager usage-gate` turns the gate on and checks the data at once.
+
+The settings are in `config.json` in the runs folder, under the key `usageGate`:
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `true` or `false`. `/task-manager usage-gate on` and `off` set it. |
+| `threshold` | The percent of the 5-hour window at which no new task starts. The default is 90. |
+| `maxAgeSeconds` | Numbers older than this are a fault (`stale`). The default is 600. |
+| `file` | The data file. The default is `rate-limits.json` in the runs folder. Use it when your own status line saves the numbers: `{"captured_at": <Unix seconds>, "rate_limits": <the rate_limits of the status line JSON>}`. |
+
 ## The dashboard
 
 `/task-manager admin` starts it and opens the page in your default browser. Or, from a clone of
@@ -224,6 +280,7 @@ task-manager admin             # start the dashboard and open it
 task-manager admin stop        # stop it
 task-manager runs              # list the runs of this machine
 task-manager ledger show --run <run-id>
+task-manager statusline        # the status line of the usage gate (it reads the status line JSON)
 ```
 
 A plugin update puts the new version into a new folder. When you install the launcher from the
@@ -348,6 +405,7 @@ follow `core.md` and the briefs. The plugin has no hooks.
 | `scripts/lib/task-manager-notify.mjs` | The senders of the notifications |
 | `scripts/lib/task-manager-permissions.mjs` | The comparison of the permission rules of the clones |
 | `scripts/lib/task-manager-profile.mjs` | The repository profile and the run profile |
+| `scripts/lib/task-manager-usage-gate.mjs` | The usage gate, and the status line that saves the usage for it |
 | `bin/task-manager` | You: one short command for the dashboard and the ledger |
 | `setup.md`, `admin.md`, `profile-template.md` | The two side modes, and the profile |
 

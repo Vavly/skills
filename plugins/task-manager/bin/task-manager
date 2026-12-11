@@ -5,6 +5,7 @@
 #   task-manager admin stop [--port <n>]                         stop the dashboard
 #   task-manager runs                                            list the runs of this machine
 #   task-manager ledger <command> [options]                      run a ledger command
+#   task-manager statusline                                      the status line: save the usage for the usage gate
 #   task-manager install [--dir <folder>] [--force]              put this command on your PATH
 #   task-manager uninstall [--dir <folder>]                      remove it again
 #
@@ -42,6 +43,7 @@ task-manager: one short command for the dashboard and the ledger of the task-man
   task-manager admin stop [--port <n>]                         stop the dashboard
   task-manager runs                                            list the runs of this machine
   task-manager ledger <command> [options]                      run a ledger command
+  task-manager statusline                                      the status line: save the usage for the usage gate
   task-manager install [--dir <folder>] [--force]              put this command on your PATH
   task-manager uninstall [--dir <folder>]                      remove it again
 
@@ -218,6 +220,10 @@ case "$command" in
   ledger)
     need_node
     exec node "$LEDGER" "$@"
+    ;;
+  statusline)
+    need_node
+    exec node "$LEDGER" statusline
     ;;
   install) install_launcher "$@" ;;
   uninstall) uninstall_launcher "$@" ;;

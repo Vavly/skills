@@ -498,6 +498,124 @@ the answer watcher starts you again. Record nothing more: the
 Stack run only: the final merge order is the order at the end of the run. Phase 2 step 1 of the
 `stack.md` writes it into every PR.
 
+## The usage gate
+
+The user's plan has a **5-hour usage window**: a limit on the use in each 5 hours. A long run can
+fill it. Then every agent stops in the middle of its work, and you stop too, because your agents
+use the same account. The usage gate has two parts:
+
+- **The gate** checks the window before new work starts. Near the limit, no new work starts, and
+  the work in progress continues.
+- **The listener** is a background command. It uses no API, so it still runs when the limit stops
+  you. It watches the current window, and it ends 5 minutes after the reset of that window,
+  whatever the percent: the window can reach the limit between two saves of the numbers. The
+  harness then starts you again, and you continue the run.
+
+**The setting is the user's.** The user turns the gate on or off one time, for all runs
+(`/task-manager usage-gate`). A run never changes it. `L usage-gate` with no option prints
+`settings` and `check`. When `check.reason` is `off`, skip this whole section.
+
+**The numbers.** The session cannot read `/usage`. The status line of Claude Code gets the
+numbers, and saves them to a file (the README, "The usage gate"). With the gate on, a missing
+number is a **fault** of the setup: never guess a number, and never ask the user for one.
+
+**Start the listener.** Run `L usage-listener --run <id>` as a background command, with no
+`--timeout`. Do it before the first new work of the run in this session: in Phase 1 before the
+first step A or R-A, and in "Resume" in step 6. Keep one listener for the run in this session: do
+not start a second one. Do not poll it. In a session with no terminal, start no listener: the
+session ends when your text ends, and its background commands end with it.
+
+**When to run the gate.** Run `L usage-gate` before you give an agent new work. New work is:
+
+- step A of a layer, and step R-A of a report layer (`report-tasks.md`). For a group of report
+  layers, before each layer that joins the group;
+- the resume of a parked layer after its answer, and more changes on a task that has its
+  outcome (the `changes` mode);
+- a restacker (`stack.md`);
+- the new agents of "Resume", step 5.
+
+Work that is not new: a review round, a fix, a fix check and the final checks of a layer in work.
+Do not run the gate before it. Never stop an agent that works, because of the gate: its context
+is lost at a stop. While the run is paused at the gate, an answer can come from the admin page.
+Record it as usual, but run the gate before its action when the action is new work.
+
+**What `check` says.**
+
+| `reason` | `ok` | Do this |
+|---|---|---|
+| `off` | true | The gate is off. Start the work. |
+| `below_threshold` | true | Start the work. |
+| `new_window` | true | The window reset, and the status line has not saved the new one yet. Start the work. |
+| `near_limit` | false | Start no new work. Pause at the limit (below). |
+| `no_data`, `stale`, `bad_config` | false | A fault. Start no new work. Stop for the fault (below). |
+
+**Pause at the limit.**
+
+1. Let the work in progress continue. Run the gate again at the next stop point. Do the steps
+   below when no agent works.
+2. Record it: `L event --type note --summary "usage gate: <fiveHourPct>% of the 5-hour window,
+   resets <resetsAt>"`.
+3. Run `L run --set state=paused --set nextStep="usage gate: after <resumeAt>, run the gate
+   again, then <the next step>"`.
+4. Make sure that a listener runs for the run. It watches this window already. If none runs (it
+   ended, or this is a new session), start it.
+5. Tell the user the percent, the reset time, and `resumeAt`: the time when the listener starts
+   you again. Say that this needs the session to stay open. Give the other way:
+   `/task-manager resume <run id>` after the reset.
+
+**Stop for a fault.**
+
+1. Let the work in progress continue. Do the steps below at the next stop point.
+2. Record it: `L event --type note --summary "usage gate fault: <reason>"`.
+3. Run `L run --set state=paused --set nextStep="usage gate fault: <reason>; after the fix, run
+   the gate again, then <the next step>"`. `L` then notifies the user.
+4. Tell the user what is wrong (`reason`, and `note` or `error`) and the fix (`fix`). Say how to
+   continue after the fix: a message in this session, or `/task-manager resume <run id>`. Say that
+   `/task-manager usage-gate off` turns the gate off, when the user does not want it.
+
+When the user continues, run `L run --set state=active`, and run the gate again. A fault that is
+still there stops the run again. When the gate is `ok`, start the listener again.
+
+**When the listener ends.** Read its `reason`:
+
+- `reset`: the window that it watched reset. No newer listener took over, so this session still
+  drives the run. The run can be `active` with no agent at work: the limit stopped everything
+  before anybody could pause it.
+  1. For each agent that stopped at the usage limit (below), send it a message (`SendMessage`)
+     to continue from where it stopped. Run no gate before that message: the agent continues its
+     own work.
+  2. If the run is `paused` with a next step that starts with "usage gate:", run
+     `L run --set state=active`, run the gate again, and do the next step.
+  3. If the run is `active`, no agent works, and no agent stopped at the limit, continue the
+     loop at the next step.
+  4. Start the listener again. When nothing of steps 1 to 3 applied, say nothing to the user:
+     the listener ends at each reset, also when the window never came near the limit.
+- `superseded`: a newer listener of the run took over. Do nothing for this end, and start no
+  listener. If you started the newer listener yourself (for example at a resume in this
+  session), continue the run as before. Else another session drives the run now: do nothing
+  more in this session, and say so in one line.
+- `no_data`, `stale`, `bad_config`: a fault, with no window to watch. A short gap is not a fault:
+  the listener waits `maxAgeSeconds` first. Stop for the fault (above). Start no listener until
+  the user continues.
+- `off`: the user turned the gate off. Start no listener.
+- `run_finished`: start no listener.
+- `timeout`: start the listener again.
+
+**An agent stops at the usage limit.** The harness reports that an agent stopped with an API
+error of the type `rate_limit`, for example "You've hit your 5-hour limit · resets 9:40pm". The
+gate cannot prevent all of these: an agent that started below the threshold can fill the window.
+
+- Do not launch a new agent for the layer, and do not count the stop as a failed check. The work
+  of the agent is saved.
+- Your own turn usually stops at the limit too. Then you can run no command: the listener starts
+  you again after the reset, and you do the steps of `reset` above. When your turn does not stop,
+  record `L event --layer <layer> --type note --summary "usage limit: <agent id> stopped, resets
+  <time>"`, start no new agent, and wait for the listener.
+- If no listener runs (a fault, or no terminal), nothing starts you again. The run waits for the
+  user.
+- A new session cannot send a message to an agent of an earlier session: "Resume", step 5,
+  launches a new agent in its place.
+
 ## Run folder and the ledger
 
 Every run keeps its state in its own folder, outside every clone. Any session in any clone can
@@ -587,7 +705,7 @@ another folder.
 - Never put a run-folder path in a commit or a PR body. The path is local to this machine.
 - The layers of finished runs (tier, rounds, escalation) are the data to tune the tiers.
 
-**Commands for each event.** Each command except `init`, `list`, `permissions` and `profile` takes `--run <id>`; the
+**Commands for each event.** Each command except `init`, `list`, `permissions`, `profile`, `notify-test` and `usage-gate` takes `--run <id>`; the
 steps below leave it out. In each command, `--layer` takes the layer id.
 
 | Event | Command |
@@ -603,6 +721,8 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | A question to the user, and its answer | `L ask [--layer] [--session-only] [--merge] --question (--option --pros --cons ... [--recommend] \| --option ... --authorization)`, `L answer --id --answer`. `--session-only` is for the questions that "The user can answer in two places" lists: the admin page cannot answer it, or only with a typed confirmation when the user's setting permits that. `--merge` marks the merge yes of a stack run (`stack.md`, Phase 2). |
 | Start a session with no terminal, for the admin page | `L start-session --run <id> [--even-if-active]`. Only the admin page runs it, and only with the user's setting. Do not run it yourself. |
 | What one agent used, when it returns | `L usage [--layer <layer>] --role --agent --model --tokens --tool-uses --duration-ms [--cost]`. `--layer` is required for an implementer and a reviewer. With no `--layer`, the record is for the run: a restacker or a verifier. A finished run accepts it. |
+| Check the 5-hour usage window before new work ("The usage gate") | `L usage-gate`. It takes no `--run`, and writes nothing. It prints `{"settings", "check"}`; `check` is `{"ok", "reason", "threshold", ...}`. Only the user's `/task-manager usage-gate` mode gives `--enable [--threshold <n>]` or `--disable`. |
+| The usage listener, in the background ("The usage gate") | `L usage-listener --run <id> [--timeout <seconds>]`. It writes only its marker file in `usage-listeners/` of the run folder, while it runs. It prints `{"reason", ...}` and ends. `reason` is `reset` (with `armed`: the window reached the threshold), `superseded` (a newer listener of the run took over), a fault (`no_data`, `stale`, `bad_config`, with `fix`), `off`, `run_finished` or `timeout`. |
 | Test the user's notification settings | `L notify-test`. It sends one test notification in place, and prints what each sender did. `L` sends the real notifications itself, after `ask`, `park` and a change to `paused` or `finished`: you run no command for them. |
 | Wait for an answer, in the background | `L wait --run <id> [--timeout <seconds>]`. It prints `{"answered": [{id, layer, answer, via}], "reason"}` and ends. `reason` is `answered`, `no_open_question`, `run_finished` or `timeout`. |
 | Park a layer, and resume it | `L park --layer (--question [--option --pros --cons ... [--recommend] \| --option ... --authorization] [--session-only] \| --id) --tip`, `L unpark --layer --base --base-tip --head [--last-reviewed]` |
@@ -679,8 +799,11 @@ session. In that session:
      came while no session ran.
    - Check the permissions of the clones ("The permissions of the clones"). `L show` of step 3
      gives the decisions, so you know if the user said no earlier in this run.
-5. **Start new agents.** A session cannot send messages to the agents of an earlier session. Use
-   the layer's current tier: M if it was escalated.
+5. **Start new agents.** When this step starts an agent, run the usage gate first ("The usage
+   gate"). If it does not give `ok`, start no agent in this step. Do step 6 in full, and at its
+   end do what the reason of the gate says ("Pause at the limit", or "Stop for a fault") in
+   place of "continue the loop". A session cannot send messages to the agents of an earlier
+   session. Use the layer's current tier: M if it was escalated.
    - Implementer, when the layer stopped before its first report (step B): launch a new one. Tell
      it that the branch exists if `git rev-parse <branch>` finds it, and give it the plan path.
      It finishes the implementation from the branch and the plan, then reports.
@@ -704,7 +827,9 @@ session. In that session:
    see the earlier session.
    Run `L run --run <id> --set state=active` and `L event --run <id> --type resume --summary
    "<what you found>"`. Then run `L wait --run <id> --timeout 1` in the
-   foreground: it marks the admin-page answers that came while no session ran as given. Then find
+   foreground: it marks the admin-page answers that came while no session ran as given. Start
+   the usage listener ("The usage gate"), when the gate is on and the session has a terminal.
+   Then find
    every answer that still needs its action ("The ledger shows if an answer still needs its
    action"), from `L show`, and act on each one. If a question is still open, start the answer
    watcher in the background. Then continue the loop. If the run then only waits for the user (every
@@ -718,8 +843,8 @@ When the user stops a run, or the session ends before the run finishes, run
 
 ## Phase 1 — The loop for one layer
 
-**A. Implementer.** Launch a `general-purpose` agent in the background, with the `model` and
-`effort` of the layer's tier. Its prompt contains:
+**A. Implementer.** Run the usage gate first ("The usage gate"). Launch a `general-purpose` agent
+in the background, with the `model` and `effort` of the layer's tier. Its prompt contains:
 
 - "You are the IMPLEMENTER for layer `<layer>` of a run of `kind: <stack|tasks>`. First read and
   follow every rule in `<skill>/implementer-brief.md`, and the project profile at

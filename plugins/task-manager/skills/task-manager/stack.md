@@ -245,7 +245,8 @@ A restack moves only the layers that have an open PR. A parked layer, or a layer
 progress, is not touched. Its recorded base tip, tip and last reviewed SHA do not change: its own
 rebase uses them later. Start a restack only at a stop point.
 
-Launch a restacker with [restack.md](restack.md). Give it the absolute path of the run folder,
+Run the usage gate first ("The usage gate" in `core.md`). Then launch a restacker with
+[restack.md](restack.md). Give it the absolute path of the run folder,
 the absolute path of the profile, the list of the layers with an open PR, the GitHub stack number if the run has one, and each
 old base that you set (for example the tip of a closed layer). Then
 launch a separate read-only stack verifier with the same file, with `model: "sonnet"`, and give
