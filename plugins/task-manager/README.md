@@ -205,17 +205,22 @@ A long run can fill the 5-hour usage window of your plan. Then every agent stops
 its work, and the orchestrator stops too, because it uses the same account. The usage gate keeps
 a run going across the limit, with no message from you:
 
-- **The gate.** Before each new task, restack or resume, the orchestrator checks the window. At
-  the threshold (90 % by default) or more, no new task starts. The tasks in work continue: their
-  agents keep their context.
-- **The listener.** At the start of a run, the orchestrator starts `task-manager ledger
-  usage-listener` in the background. It uses no API, so it still runs when the limit stops every
-  agent. It ends 5 minutes after each reset of the window, also when the window never came near
-  the limit: the limit can hit between two saves of the numbers. The session then starts again by
-  itself: the orchestrator tells each agent that the limit stopped to continue, and it starts the
-  next task. When nothing waits, it only starts the listener again.
+- **The hooks.** The plugin ships two hooks, which need no setup. One records each usage-limit
+  hit. The other records what Claude Code did at the reset.
+- **The gate.** Before each new task, restack or resume, the orchestrator checks the window.
+  After a limit hit, no new task starts until the window resets. With the numbers of a status
+  line (below), no new task starts at the threshold either (90 % by default), before the limit.
+  The tasks in work continue: their agents keep their context.
+- **The continue after the reset.** Claude Code itself waits at a usage limit and continues the
+  session after the reset (unless you turned that off). The orchestrator then tells each agent
+  that the limit stopped to continue, because Claude Code does not continue agents.
+- **The listener.** For the cases where Claude Code does not continue the session, the
+  orchestrator starts `task-manager ledger usage-listener` in the background. It uses no API, so
+  it still runs when the limit stops every agent. It ends 5 minutes after the reset of the
+  window, and the session then starts again by itself. With no numbers, it takes the latest reset
+  possible: the hit plus 5 hours.
 
-The listener needs the session to stay open. When you close it, run `/task-manager resume
+The continue needs the session to stay open. When you close it, run `/task-manager resume
 <run-id>` after the reset. When you resume a run in a new session, that session starts its own
 listener, and the listener of the old session ends: only one session drives the run.
 
@@ -228,22 +233,29 @@ listener, and the listener of the old session ends: only one session drives the 
 /task-manager usage-gate           # show the setting, and check the data
 ```
 
-**The numbers come from the status line.** A session cannot read `/usage`, but the status line of
-Claude Code gets the same numbers. So the gate needs a status line that saves them. The plugin
-has one. Put it in your user settings (`~/.claude/settings.json`), with the launcher on your PATH
-(see "The dashboard"):
+This is all the setup that the gate needs. `/task-manager usage-gate` says `no_numbers` when no
+status line saves the numbers: the gate then works with the hooks only.
+
+**Optional: the stop before the limit.** A session cannot read `/usage`, but the status line of
+Claude Code gets the same numbers, on Pro, Max and Ultra plans. A plugin cannot set a status
+line, and not every client shows one. To stop new tasks at the threshold, before the limit, put
+the plugin's status line in your user settings (`~/.claude/settings.json`), with the launcher on
+your PATH (see "The dashboard"):
 
 ```json
 { "statusLine": { "type": "command", "command": "task-manager statusline", "refreshInterval": 60 } }
 ```
 
-It shows `5h 28% (resets 16:10) · week 41% (resets 12-16 21:00)`. Keep one Claude Code session
-open where the status line shows.
+It shows `5h 28% (resets 16:10) · week 41% (resets 12-16 21:00)`. The numbers count only while a
+Claude Code session with the status line is open.
 
-**No number is a fault.** With the gate on and no current number, the orchestrator does not guess
-and does not ask you for one. It starts no new task, lets the tasks in work finish, pauses the
-run, and tells you what to fix. The listener ends with the same fault, so you learn it early.
-`/task-manager usage-gate` turns the gate on and checks the data at once.
+**No guess.** The orchestrator never guesses a number and never asks you for one. With no
+numbers, it relies on the hooks. Only settings that cannot be used are a fault: then it starts
+no new task, pauses the run, and tells you what to fix.
+
+**Manual install.** When you copy the skill folder by hand, the hooks are not installed. Add
+them to your settings from `hooks/hooks.json`, with `${CLAUDE_PLUGIN_ROOT}` replaced by the
+folder of your copy. Without them, the gate works only with the numbers of a status line.
 
 The settings are in `config.json` in the runs folder, under the key `usageGate`:
 
@@ -251,7 +263,7 @@ The settings are in `config.json` in the runs folder, under the key `usageGate`:
 |---|---|
 | `enabled` | `true` or `false`. `/task-manager usage-gate on` and `off` set it. |
 | `threshold` | The percent of the 5-hour window at which no new task starts. The default is 90. |
-| `maxAgeSeconds` | Numbers older than this are a fault (`stale`). The default is 600. |
+| `maxAgeSeconds` | Numbers older than this are not used: the gate says `no_numbers`. The default is 600. |
 | `file` | The data file. The default is `rate-limits.json` in the runs folder. Use it when your own status line saves the numbers: `{"captured_at": <Unix seconds>, "rate_limits": <the rate_limits of the status line JSON>}`. |
 
 ## The dashboard
@@ -389,7 +401,8 @@ Origin and the `X-Task-Manager-Admin` header.
 The ledger script enforces the data rules: valid phases and states for each outcome, one active
 run for each checkout, a closed finished run, a lock on each run, and a report file that exists
 before a report task is `delivered`. Everything else is a prompt: the orchestrator and the agents
-follow `core.md` and the briefs. The plugin has no hooks.
+follow `core.md` and the briefs. The plugin's only hooks are the two of the usage gate: they
+record usage-limit events, only while the gate is on, and they never block anything.
 
 ## Files
 
@@ -407,6 +420,7 @@ follow `core.md` and the briefs. The plugin has no hooks.
 | `scripts/lib/task-manager-profile.mjs` | The repository profile and the run profile |
 | `scripts/lib/task-manager-usage-gate.mjs` | The usage gate, and the status line that saves the usage for it |
 | `bin/task-manager` | You: one short command for the dashboard and the ledger |
+| `hooks/hooks.json` | Claude Code: the two hooks that record usage-limit events for the usage gate |
 | `setup.md`, `admin.md`, `profile-template.md` | The two side modes, and the profile |
 
 ## Test

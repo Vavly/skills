@@ -13,10 +13,14 @@
  *
  * The data file: { "captured_at": <Unix seconds>, "rate_limits": { "five_hour": {...}, ... } }.
  *
- * With the gate on, no data is a fault of the setup (`no_data`, `stale`, `bad_config`): the
- * orchestrator stops new work and tells the user what to fix. It never guesses a number.
+ * A plugin cannot set a status line, and not every client runs one, so the numbers are optional.
+ * The hooks of the plugin give the second source, which needs no setup: `StopFailure` with
+ * `error: rate_limit` records a limit hit, and the Notification types `quota_auto_resume_*`
+ * record that Claude Code continued (or did not) after the reset. They go to
+ * `<runs root>/usage-events.jsonl`. With no numbers, the gate still stops new work after a hit,
+ * until the window resets. The only fault is `bad_config`: settings that cannot be used.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import process from 'node:process';
@@ -25,10 +29,19 @@ import { configPath } from './task-manager-notify.mjs';
 export const GATE_DEFAULTS = { threshold: 90, maxAgeSeconds: 600 };
 /** The listener waits this long after the reset, so that the new window is surely open. */
 export const RESUME_MARGIN_SECONDS = 300;
-/** The reasons of a fault: the gate is on, and it has no number that it can use. */
-export const GATE_FAULTS = ['no_data', 'stale', 'bad_config'];
+/** The reasons of a fault: the gate is on, and its settings cannot be used. */
+export const GATE_FAULTS = ['bad_config'];
+/** The length of the 5-hour window. With no numbers, a hit resets at the latest this long after it. */
+export const WINDOW_SECONDS = 5 * 3600;
+/**
+ * How long a hit counts for a live turn. The orchestrator runs the gate from a turn whose last
+ * model request worked, so the API answers now: an older hit is over. A recent hit is an agent
+ * that stopped at the limit a moment ago, while the orchestrator still worked.
+ */
+export const LIVE_HIT_SECONDS = 120;
 
 const defaultFile = (root) => path.join(root, 'rate-limits.json');
+export const eventsFile = (root) => path.join(root, 'usage-events.jsonl');
 
 function expandHome(value) {
   return value === '~' || value.startsWith('~/') ? path.join(homedir(), value.slice(1)) : value;
@@ -120,37 +133,25 @@ const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ?
 
 /** What to fix for each fault. The orchestrator gives this text to the user. */
 const FIXES = {
-  no_data:
-    'no status line saved the usage numbers. Set the statusLine of the README ("The usage gate"), or point usageGate.file at the file of your own status line, and keep one Claude Code session open where the status line shows.',
-  stale:
-    'the saved usage numbers are old: no status line saved them in the last minutes. Check that a Claude Code session with the status line is open, and that the status line shows the numbers.',
   bad_config: 'the usageGate settings in config.json cannot be used. Run /task-manager usage-gate to see them, and correct them.',
 };
 
 /**
- * The gate: `{ ok, reason, threshold, ... }`. `ok` is true for `off`, `below_threshold` and
- * `new_window`. `near_limit`: no new work until the reset; it gives `resetsAtSeconds`. A fault
- * (`GATE_FAULTS`): no new work, and the user fixes the setup with the text in `fix`.
+ * The numbers that a status line saved: `{ numbers }`, or `{ none: <why> }`. Old numbers come
+ * with `none` too, and still give the window: its reset time is a fact also when the percent is old.
  */
-export function usageGate(root, { now = Date.now() } = {}) {
-  const config = readGateConfig(root);
-  if (config === null) return { ok: true, reason: 'off', note: 'the usage gate is off: /task-manager usage-gate on turns it on' };
-  if (config.error) return { ok: false, reason: 'bad_config', error: config.error, fix: FIXES.bad_config };
-  const { file, threshold, maxAgeSeconds } = config;
-  const base = { threshold, file };
-  const fault = (reason, note, extra = {}) => ({ ok: false, reason, ...base, ...extra, note, fix: FIXES[reason] });
-  if (!existsSync(file)) return fault('no_data', 'the file does not exist');
+function readNumbers(file, nowSeconds, maxAgeSeconds) {
+  if (!existsSync(file)) return { none: 'no status line saved the usage numbers' };
   let data;
   try {
     data = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
-    return fault('no_data', 'the file is not valid JSON');
+    return { none: 'the file of the usage numbers is not valid JSON' };
   }
-  const nowSeconds = Math.floor(now / 1000);
   const pct = finite(data?.rate_limits?.five_hour?.used_percentage);
   const resets = finite(data?.rate_limits?.five_hour?.resets_at);
   const captured = finite(data?.captured_at);
-  if (pct === null || resets === null || captured === null) return fault('no_data', 'the file has no 5-hour percent, reset time or capture time');
+  if (pct === null || resets === null || captured === null) return { none: 'the file has no 5-hour percent, reset time or capture time' };
   const numbers = {
     fiveHourPct: pct,
     resetsAt: localTime(resets),
@@ -158,12 +159,137 @@ export function usageGate(root, { now = Date.now() } = {}) {
     ...(finite(data?.rate_limits?.seven_day?.used_percentage) !== null ? { sevenDayPct: data.rate_limits.seven_day.used_percentage } : {}),
     ageSeconds: nowSeconds - captured,
   };
-  if (nowSeconds - captured > maxAgeSeconds) return fault('stale', `the numbers are ${nowSeconds - captured} s old; the limit is ${maxAgeSeconds} s`, { ...numbers, maxAgeSeconds });
+  if (nowSeconds - captured > maxAgeSeconds) return { none: `the usage numbers are ${nowSeconds - captured} s old; the limit is ${maxAgeSeconds} s`, numbers };
+  return { numbers };
+}
+
+/** The events that the hooks recorded, oldest first. A line that does not parse is skipped. */
+export function readUsageEvents(root) {
+  let text;
+  try {
+    text = readFileSync(eventsFile(root), 'utf8');
+  } catch {
+    return [];
+  }
+  const events = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event && typeof event.event === 'string' && finite(event.at) !== null) events.push(event);
+    } catch {
+      // A torn line from a write that a crash cut. The other lines still count.
+    }
+  }
+  return events;
+}
+
+/** True when Claude Code reports that the window reset after this time, with one of `kinds`. */
+export function resumedAfter(root, atSeconds, kinds = ['auto_resume_fired', 'auto_resume_stale']) {
+  return readUsageEvents(root).some((e) => kinds.includes(e.event) && e.at > atSeconds);
+}
+
+/**
+ * The latest limit hit whose window did not reset yet: `{ at, resetsAtSeconds, estimated }`, or
+ * `null`. The reset is the reset of the numbers when their window holds the hit. Else it is the
+ * latest time possible: the hit plus 5 hours (`estimated`). A hit is over at its reset, and when
+ * Claude Code reports that it continued after the hit, or that the limit reset in a sleep.
+ */
+function activeHit(root, nowSeconds, numbers, live) {
+  const hits = readUsageEvents(root).filter((e) => e.event === 'limit_hit');
+  if (!hits.length) return null;
+  const at = hits[hits.length - 1].at;
+  if (live && nowSeconds - at > LIVE_HIT_SECONDS) return null;
+  if (resumedAfter(root, at)) return null;
+  const known = numbers && numbers.resetsAtSeconds > at && numbers.resetsAtSeconds <= at + WINDOW_SECONDS + 60;
+  const resetsAtSeconds = known ? numbers.resetsAtSeconds : at + WINDOW_SECONDS;
+  if (resetsAtSeconds <= nowSeconds) return null;
+  return { at, resetsAtSeconds, estimated: !known };
+}
+
+/**
+ * The gate: `{ ok, reason, threshold, ... }`.
+ * - `ok: true`: `off`; `below_threshold`; `new_window` (the window of the numbers reset);
+ *   `no_numbers` (no current numbers: no stop before the limit, only after a hit).
+ * - `ok: false`: `limit_hit` (a hook recorded a hit, and its window did not reset yet);
+ *   `near_limit` (the numbers are at the threshold); `bad_config` (a fault, with `fix`).
+ * `limit_hit` and `near_limit` give `resetsAtSeconds` and `resumeAt`.
+ * `live` (the default) is the call of a running turn: a hit counts only for `LIVE_HIT_SECONDS`.
+ * The listener gives `live: false`: it needs the hit until its reset, for its wake time.
+ */
+export function usageGate(root, { now = Date.now(), live = true } = {}) {
+  const config = readGateConfig(root);
+  if (config === null) return { ok: true, reason: 'off', note: 'the usage gate is off: /task-manager usage-gate on turns it on' };
+  if (config.error) return { ok: false, reason: 'bad_config', error: config.error, fix: FIXES.bad_config };
+  const { file, threshold, maxAgeSeconds } = config;
+  const base = { threshold, file };
+  const nowSeconds = Math.floor(now / 1000);
+  const read = readNumbers(file, nowSeconds, maxAgeSeconds);
+  const hit = activeHit(root, nowSeconds, read.numbers, live);
+  if (hit) {
+    return {
+      ok: false,
+      reason: 'limit_hit',
+      ...base,
+      ...(read.numbers ?? {}),
+      hitAt: localTime(hit.at),
+      hitAtSeconds: hit.at,
+      resetsAt: localTime(hit.resetsAtSeconds),
+      resetsAtSeconds: hit.resetsAtSeconds,
+      estimated: hit.estimated,
+      resumeAt: localTime(hit.resetsAtSeconds + RESUME_MARGIN_SECONDS),
+    };
+  }
+  if (read.none) return { ok: true, reason: 'no_numbers', ...base, ...(read.numbers ?? {}), note: read.none };
+  const { numbers } = read;
   // The saved window ended: a new window started, and the status line saves its numbers at its
   // next refresh. Nobody worked in the new window before this moment, so new work can start.
-  if (resets <= nowSeconds) return { ok: true, reason: 'new_window', ...base, ...numbers };
-  if (pct >= threshold) return { ok: false, reason: 'near_limit', ...base, ...numbers, resumeAt: localTime(resets + RESUME_MARGIN_SECONDS) };
+  if (numbers.resetsAtSeconds <= nowSeconds) return { ok: true, reason: 'new_window', ...base, ...numbers };
+  if (numbers.fiveHourPct >= threshold) {
+    return { ok: false, reason: 'near_limit', ...base, ...numbers, resumeAt: localTime(numbers.resetsAtSeconds + RESUME_MARGIN_SECONDS) };
+  }
   return { ok: true, reason: 'below_threshold', ...base, ...numbers };
+}
+
+const EVENT_OF_NOTIFICATION = {
+  quota_auto_resume_fired: 'auto_resume_fired',
+  quota_auto_resume_stale: 'auto_resume_stale',
+  quota_auto_resume_disabled: 'auto_resume_disabled',
+};
+
+/**
+ * The hook of the plugin: record a limit hit (`StopFailure` with `error: rate_limit`), or what
+ * Claude Code did at the reset (Notification `quota_auto_resume_*`), in `usage-events.jsonl`.
+ * Only while the gate is on. It never throws: a hook must not disturb the session.
+ */
+export function recordUsageEvent(root, input, { now = Date.now() } = {}) {
+  try {
+    let data;
+    try {
+      data = JSON.parse(input);
+    } catch {
+      return { recorded: false, reason: 'the input is not JSON' };
+    }
+    const config = readGateConfig(root);
+    if (config === null || config.error) return { recorded: false, reason: 'the usage gate is off' };
+    let event = null;
+    if (data?.hook_event_name === 'StopFailure' && data.error === 'rate_limit') event = 'limit_hit';
+    if (data?.hook_event_name === 'Notification') event = EVENT_OF_NOTIFICATION[data.notification_type] ?? null;
+    if (event === null) return { recorded: false, reason: 'not a usage event' };
+    const details = [data.error_details, data.last_assistant_message, data.message].filter((v) => typeof v === 'string' && v.trim()).join(' | ');
+    const line = {
+      ts: new Date(now).toISOString(),
+      at: Math.floor(now / 1000),
+      event,
+      session: typeof data.session_id === 'string' ? data.session_id : null,
+      ...(details ? { details: details.slice(0, 300) } : {}),
+    };
+    mkdirSync(root, { recursive: true });
+    appendFileSync(eventsFile(root), `${JSON.stringify(line)}\n`);
+    return { recorded: true, event };
+  } catch (error) {
+    return { recorded: false, reason: String(error?.message ?? error) };
+  }
 }
 
 function windowText(label, window, withDate) {
