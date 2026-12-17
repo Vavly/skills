@@ -25,6 +25,7 @@ import {
   addMainPlan,
   addFollowup,
   addUsage,
+  discard,
   watchHint,
   answer,
   ask,
@@ -161,6 +162,11 @@ const COMMANDS = {
     }),
   add: (v, root) => addLayers(root, need(v, 'run'), readJsonFile(need(v, 'layers-file'), 'layers'), { withdraw: v.withdraw ?? [] }),
   layer: (v, root) => setLayer(root, need(v, 'run'), need(v, 'layer'), pairs(v), v.summary),
+  discard: (v, root, env) => {
+    // A discard ends a task with no outcome: only the user asks for it, in a session that the user reads.
+    if (env.TASK_MANAGER_NO_TERMINAL === '1') throw new LedgerError('a session with no terminal cannot discard a task; only the user asks for a discard, in a session');
+    return discard(root, need(v, 'run'), need(v, 'layer'), { reason: need(v, 'reason') });
+  },
   run: (v, root) => setRun(root, need(v, 'run'), pairs(v), v.summary),
   decision: (v, root) => addDecision(root, need(v, 'run'), need(v, 'question'), need(v, 'answer')),
   event: (v, root) =>

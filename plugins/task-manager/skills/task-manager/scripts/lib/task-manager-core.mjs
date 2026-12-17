@@ -48,7 +48,16 @@ export const PHASES = [
   'pr_open',
   'merged',
   'delivered',
+  'discarded',
 ];
+/**
+ * The phase of a layer that the user discarded: the task ends with no outcome. Only `discard`
+ * sets it, and only on the user's own ask (hard rule 11 in core.md). It is final: no command
+ * changes the layer after it. The layer and its history stay in the run, so no id is given twice.
+ */
+export const DISCARDED = 'discarded';
+/** Phases in which the work of a layer is over: an outcome, or a discard. */
+const OVER = new Set(['merged', 'delivered', DISCARDED]);
 export const IN_PROGRESS = new Set(['implementing', 'review', 'fixing', 'final_checks', 'opening_pr']);
 /** Phases of a layer whose branch can be the base of another layer, or whose work is finished. */
 const ANCHOR = new Set(['pr_open', 'merged', 'delivered']);
@@ -121,6 +130,7 @@ export const EVENT_TYPES = [
   'resume',
   'main_plan',
   'state',
+  'discard',
   'note',
 ];
 
@@ -386,6 +396,7 @@ function actedOn(events, id) {
 
 /** Why a question was withdrawn, for a message. A record of 0.1.2 has no `by`: an archive wrote it. */
 export function withdrawalCause(q) {
+  if (q.by === 'discard') return 'a task was discarded';
   return q.by === 'add' ? 'new tasks were added to the run' : 'the run was archived';
 }
 
@@ -444,6 +455,35 @@ export function waitsFor(run, layerId) {
     stack.push(...dep.dependsOn);
   }
   return waiting.sort(byLayerNumber);
+}
+
+/** Every layer id that `ids` reach through dependsOn, `ids` included. */
+function dependencyClosure(layers, ids) {
+  const byId = new Map(layers.map((l) => [l.id, l]));
+  const seen = new Set();
+  const stack = [...ids];
+  while (stack.length) {
+    const id = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(byId.get(id)?.dependsOn ?? []));
+  }
+  return seen;
+}
+
+/**
+ * The discarded layers that a new dependsOn on `ids` would reach, directly or through other
+ * layers. A discarded layer never gets its outcome, so a layer that waits for one waits for ever.
+ */
+function discardedReach(layers, ids) {
+  const byId = new Map(layers.map((l) => [l.id, l]));
+  return [...dependencyClosure(layers, ids)].filter((id) => byId.get(id)?.phase === DISCARDED).sort(byLayerNumber);
+}
+
+/** Fail when a new dependsOn on `ids` reaches a discarded layer. */
+function refuseDiscardedDeps(layers, ids, who) {
+  const reached = discardedReach(layers, ids);
+  if (reached.length) fail(`${who}: dependsOn reaches the discarded ${reached.join(', ')}, which never gets its outcome; leave ${reached.length === 1 ? 'it' : 'them'} out`);
 }
 
 /**
@@ -761,6 +801,8 @@ function buildLayers(entries, kind, existing = []) {
         fail(`layer ${number}: dependsOn may name only earlier layers, by the number of their id (3 for l3); got ${JSON.stringify(dep)}`);
       }
     }
+    // A new entry reaches an existing layer only through its own numbers: check those.
+    refuseDiscardedDeps(existing, deps.filter((dep) => dep <= offset).map((dep) => `l${dep}`), `layer ${number}`);
     // In a tasks run, no PR is on another PR. A task can wait only for a report.
     if (kind === 'tasks' && deps.some((dep) => outcomeAt(dep) === 'pr')) {
       fail(`task ${number}: in a tasks run, dependsOn may name only report tasks; use a stack run for a task that uses the code of another task`);
@@ -913,6 +955,7 @@ function setLayerUnlocked(root, runId, layerId, pairs, summary) {
   const mergeOnly = pairs.length === 1 && pairs[0][0] === 'phase' && pairs[0][1] === 'merged';
   const { dir, run } = load(root, runId, { finishedOk: mergeOnly });
   const layer = layerOf(run, layerId);
+  if (layer.phase === DISCARDED) fail(`layer ${layerId} is discarded: no command changes it`);
   // On a finished run, only a layer whose PR is open can be recorded as merged.
   if (run.state === 'finished' && (layer.phase !== 'pr_open' || !layer.pr)) {
     fail(`run ${run.id} is finished; reopen it first with: run --run ${run.id} --set state=paused`);
@@ -929,6 +972,7 @@ function setLayerUnlocked(root, runId, layerId, pairs, summary) {
         }
         layerOf(run, dep);
       }
+      refuseDiscardedDeps(run.layers, deps, `layer ${layer.id}`);
       layer.dependsOn = deps;
       if (blockedByCycle(run, layer.id)) fail('dependsOn would make a cycle');
     } else if (key === 'outcome') {
@@ -966,6 +1010,8 @@ function setLayerUnlocked(root, runId, layerId, pairs, summary) {
     }
     changes.push(`${key}=${raw}`);
   }
+  // A discard is the user's decision, with its reason: `layer --set` never makes one.
+  if (layer.phase === DISCARDED) fail(`phase=${DISCARDED} comes only from: discard --run ${run.id} --layer ${layer.id} --reason "<the user's words>"`);
   const sent = SENT_OUTCOMES.has(outcomeOf(layer));
   if (isReportLike(layer)) {
     if (PR_PHASES.has(layer.phase)) fail(`layer ${layer.id} is ${aLayer(layer)}: it has no phase ${layer.phase}; it ends at delivered`);
@@ -1118,7 +1164,8 @@ function addLayersUnlocked(root, runId, layers, { withdraw = [] } = {}) {
     if (!q || q.layer || !q.sessionOnly) fail(`--withdraw ${qid}: give an open run-level question that only the session can answer (the merge yes with no mark)`);
   }
   // A PR is open when its layer has a PR and is not merged: a layer in "More changes" is `fixing`.
-  const anyPrOpen = run.layers.some((l) => l.pr && l.phase !== 'merged');
+  // The PR of a discarded layer is out of the stack's merge, also while it is open on GitHub.
+  const anyPrOpen = run.layers.some((l) => l.pr && l.phase !== 'merged' && l.phase !== DISCARDED);
   if (kind === 'stack') {
     const events = readJsonl(path.join(dir, 'events.jsonl'));
     // An answered merge yes is done when its "acted on" note exists, or when no PR is open.
@@ -1218,7 +1265,7 @@ export function questionChoices({ options, pros, cons, recommended, authorizatio
 }
 
 function writeQuestion(dir, run, { layer, question, options, pros, cons, recommended, authorization, sessionOnly = false, merge = false }) {
-  if (layer) layerOf(run, layer);
+  if (layer && layerOf(run, layer).phase === DISCARDED) fail(`layer ${layer} is discarded: it takes no question`);
   const choices = questionChoices({ options, pros, cons, recommended, authorization, merge });
   const questionsFile = path.join(dir, 'questions.jsonl');
   const id = nextId(foldLatest(readJsonl(questionsFile)), 'q');
@@ -1327,6 +1374,7 @@ function answerUnlocked(root, runId, questionId, answerText, via = 'session', co
 function parkUnlocked(root, runId, layerId, { question, questionId, options, pros, cons, recommended, authorization, tip, sessionOnly }) {
   const { dir, run } = load(root, runId);
   const layer = layerOf(run, layerId);
+  if (layer.phase === DISCARDED) fail(`layer ${layerId} is discarded: it is never parked`);
   if (layer.parked) fail(`layer ${layerId} is already parked`);
   if (layer.phase === 'queued') fail(`layer ${layerId} has not started; it waits, it is not parked`);
   if (ANCHOR.has(layer.phase)) fail(`layer ${layerId} has an open or merged PR, or a delivered report; such a layer is never parked`);
@@ -1577,7 +1625,79 @@ function followupFiledUnlocked(root, runId, followupId, issue) {
   return { id: followupId, issue: number };
 }
 
+/**
+ * Discard a layer: its task ends with no outcome, on the user's own ask (hard rule 11 in
+ * core.md). The layer stays in the run with its history, its findings and its id, and its phase
+ * becomes `discarded`. Nothing outside the run folder changes: a branch, a PR or an issue stays as
+ * it is, and the orchestrator closes or deletes one only on the user's yes. The command:
+ *   - needs `reason`, one line: why the user discards the task;
+ *   - refuses a layer whose work is over (merged, delivered or discarded), and a run in a restack;
+ *   - refuses while a layer that is not over depends on this one, directly or through other
+ *     layers: discard that layer too, or change its dependsOn first, so that no layer waits for a
+ *     task that will never end. `add` and `layer --set dependsOn` refuse a discarded dependency;
+ *   - clears the park, and withdraws each open question of the layer;
+ *   - in a stack run, for a layer with a PR: withdraws the open merge question and clears the CI
+ *     record, because the top PR can change; it refuses while a merge yes is answered and not done;
+ *   - accepts a finished run, like a merge record: a PR of that run can still be open.
+ * It prints the PR and the branch that the layer leaves behind, for the cleanup question.
+ */
+function discardUnlocked(root, runId, layerId, { reason }) {
+  const { dir, run } = load(root, runId, { finishedOk: true });
+  const layer = layerOf(run, layerId);
+  const why = text('reason', reason).trim();
+  if (/[\r\n]/.test(why)) fail('reason must be one line');
+  if (why.length > 1000) fail('reason is longer than 1000 characters');
+  if (layer.phase === DISCARDED) fail(`layer ${layerId} is already discarded`);
+  if (OVER.has(layer.phase)) fail(`layer ${layerId} is ${layer.phase}: its work is over, so there is nothing to discard`);
+  if (run.stage === 'restack') fail(`run ${run.id} is at the stage restack; discard the task after the restack`);
+  // Direct or through other layers, also through a layer whose work is over: `waitsFor` follows the same chain.
+  const waiting = run.layers
+    .filter((l) => l.id !== layerId && !OVER.has(l.phase) && dependencyClosure(run.layers, l.dependsOn).has(layerId))
+    .map((l) => l.id)
+    .sort(byLayerNumber);
+  if (waiting.length) {
+    fail(
+      `${waiting.join(', ')} depend${waiting.length === 1 ? 's' : ''} on ${layerId}, directly or through other layers, and would wait for it for ever. ` +
+        `Discard ${waiting.length === 1 ? 'it' : 'them'} first, or change ${waiting.length === 1 ? 'its' : 'their'} dependsOn so that it no longer reaches ${layerId} (layer --set dependsOn=...), on the user's answer`,
+    );
+  }
+  const questionsFile = path.join(dir, 'questions.jsonl');
+  const questions = foldLatest(readJsonl(questionsFile));
+  // In a stack run, the PR of the layer leaves the merge: the top PR and the CI head can change,
+  // as after `add`. A merge yes that is answered and not done names the old top: finish it first.
+  const leavesStack = kindOf(run) === 'stack' && Boolean(layer.pr);
+  let merge = [];
+  if (leavesStack) {
+    const events = readJsonl(path.join(dir, 'events.jsonl'));
+    const pending = questions.filter((q) => isMergeQuestion(q) && !q.withdrawn && q.answer !== null && q.answer !== undefined && !actedOn(events, q.id));
+    if (pending.length) {
+      fail(`run ${run.id} has a merge yes that is not done (${pending.map((q) => q.id).join(', ')}); finish the merge, record L event --type note --summary "acted on ${pending[0].id}", then discard the task`);
+    }
+    merge = openQuestions(questions).filter((q) => !q.layer && isMergeQuestion(q));
+  }
+  const before = layer.phase;
+  const wasParked = Boolean(layer.parked);
+  layer.parked = null;
+  layer.phase = DISCARDED;
+  layer.discarded = { reason: why, from: before, parked: wasParked, ts: now() };
+  const own = openQuestions(questions).filter((q) => q.layer === layerId);
+  const withdrawn = withdrawQuestions(questionsFile, [...own, ...merge], 'discard');
+  const ciCleared = leavesStack && Boolean(run.ci);
+  if (ciCleared) run.ci = null;
+  saveRun(dir, run);
+  // The phase event keeps its default summary: the phase times of the admin page read it.
+  addEvent(dir, { type: 'layer_phase', layer: layerId, round: layer.round, summary: `${before} -> ${DISCARDED}` });
+  addEvent(dir, {
+    type: 'discard',
+    layer: layerId,
+    round: layer.round,
+    summary: `${layerId} discarded at ${before}${wasParked ? ' (parked)' : ''}: ${why}${withdrawn.length ? `; withdrew ${withdrawn.join(', ')}` : ''}${ciCleared ? '; CI record cleared' : ''}`,
+  });
+  return { layer: layerId, phase: DISCARDED, from: before, withdrawn, pr: layer.pr ?? null, branch: layer.branch ?? null, runState: run.state };
+}
+
 export const setLayer = locked(setLayerUnlocked);
+export const discard = locked(discardUnlocked);
 export const setRun = locked(setRunUnlocked);
 export const addLayers = locked(addLayersUnlocked);
 export const addDecision = locked(addDecisionUnlocked);
@@ -1619,6 +1739,7 @@ export function show(root, runId) {
     if (l.blockedBy.length) parts.push(`blocked by parked ${l.blockedBy.join(', ')}`);
     if (l.phase === 'queued' && l.waitsFor.length) parts.push(`waits for ${l.waitsFor.join(', ')}`);
     lines.push(`${parts.join(', ')} - ${l.task}`);
+    if (l.discarded) lines.push(`     DISCARDED at ${l.discarded.from}${l.discarded.parked ? ' (parked)' : ''}: ${l.discarded.reason}`);
     if (l.phase !== 'queued' && l.phase !== 'merged' && l.phase !== 'delivered') {
       lines.push(
         `     source ${l.source}; branch ${l.branch ?? '-'}; base ${l.base ?? '-'}@${l.baseTip ?? '-'}; head ${l.head ?? '-'}; ` +

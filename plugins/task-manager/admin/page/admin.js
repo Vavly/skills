@@ -14,7 +14,9 @@ const COLUMNS = [
   ['needs_input', 'Needs input'],
   ['done', 'Done'],
 ];
-const PHASES = ['queued', 'implementing', 'review', 'fixing', 'final_checks', 'opening_pr', 'pr_open', 'merged', 'delivered'];
+const PHASES = ['queued', 'implementing', 'review', 'fixing', 'final_checks', 'opening_pr', 'pr_open', 'merged', 'delivered', 'discarded'];
+/** True when the work of a layer is over: a merged PR, a delivered report, or a task that the user discarded. */
+const isOver = (l) => l.phase === 'merged' || l.phase === 'delivered' || l.phase === 'discarded';
 
 const view = document.getElementById('view');
 const live = document.getElementById('live');
@@ -1036,9 +1038,16 @@ function inlineAnswer(state, q) {
   return h('div', { class: 'answer-panel' }, form, error, h('div', { class: 'confirm-buttons' }, send));
 }
 
+/** Why a question was withdrawn. A record from before the `by` key comes from an archive. */
+const WITHDRAWN_BY = {
+  add: 'Withdrawn when new tasks were added to the project: it takes no answer.',
+  discard: 'Withdrawn when a task of the project was discarded: it takes no answer.',
+  archive: 'Withdrawn by the archive of the project: it takes no answer.',
+};
+
 /** Why the page cannot answer a question, as a note, or null when it can. */
 function answerBlocked(state, q) {
-  if (q.withdrawn) return h('p', { class: 'muted small' }, q.by === 'add' ? 'Withdrawn when new tasks were added to the project: it takes no answer.' : 'Withdrawn by the archive of the project: it takes no answer.');
+  if (q.withdrawn) return h('p', { class: 'muted small' }, WITHDRAWN_BY[q.by] ?? WITHDRAWN_BY.archive);
   if (q.sessionOnly && !settings.confirmOnPage) return h('p', { class: 'muted small' }, 'Answer this question in the session of clone ', h('code', null, clone(state.run.checkout)), '. The page cannot answer it.');
   return null;
 }
@@ -1086,6 +1095,7 @@ function layerCard(state, l, showRun = false) {
       badge(`tier ${l.tier}`),
       l.outcome !== 'pr' ? badge(OUTCOME_LABEL[l.outcome] ?? l.outcome, 'task') : null,
       l.escalated ? badge('escalated', 'warn') : null,
+      l.phase === 'discarded' ? badge('discarded') : null,
       state.next === l.id ? badge('next', 'next') : null,
     ),
     // The task link covers the whole card (CSS), so the card stays one click target.
@@ -1117,6 +1127,8 @@ function layerCard(state, l, showRun = false) {
     layerQuestions.map((q) => h('div', { class: 'parked' }, h('p', { class: 'q' }, h('a', { class: 'q-link above-link', href: questionHref(state, q) }, q.question)), choiceList(state, q), answerControl(state, q))),
     l.column === 'todo' && l.blockedBy.length ? h('p', { class: 'blocked' }, `Blocked by parked ${l.blockedBy.join(', ')}`) : null,
     l.column === 'todo' && l.waitsFor.length ? h('p', { class: 'waits' }, `Waits for ${l.waitsFor.join(', ')} (no PR yet)`) : null,
+    // Text from a run is never a link: the reason shows as text.
+    l.discarded ? h('p', { class: 'muted small' }, `Discarded at ${l.discarded.from.replace('_', ' ')}: ${l.discarded.reason}`) : null,
   );
 }
 
@@ -1127,8 +1139,8 @@ function layerCard(state, l, showRun = false) {
  * `items` are `{state, l}`: a layer and the run it belongs to.
  */
 function doneGroups(items, keepKey, showRun) {
-  // A delivered report is over, like a merged PR: it does not wait for a merge.
-  const over = ({ l }) => l.phase === 'merged' || l.phase === 'delivered';
+  // A delivered report and a discarded task are over, like a merged PR: they do not wait for a merge.
+  const over = ({ l }) => isOver(l);
   const open = items.filter((item) => !over(item));
   const merged = items.filter(over);
   const cards = (list) => list.map(({ state, l }) => layerCard(state, l, showRun));
@@ -1138,7 +1150,7 @@ function doneGroups(items, keepKey, showRun) {
       ? h(
         'details',
         { class: 'group', open: open.length === 0, 'data-keep': `merged:${keepKey}` },
-        h('summary', null, h('h4', null, 'Merged or delivered', h('span', { class: 'count' }, String(merged.length)))),
+        h('summary', null, h('h4', null, 'Merged, delivered or discarded', h('span', { class: 'count' }, String(merged.length)))),
         cards(merged),
       )
       : null,
@@ -1337,7 +1349,7 @@ function phaseTable(state) {
           used.map((p) => {
             const ms = state.phaseTimes[l.id][p];
             if (ms === undefined) return h('td', null, '');
-            const open = p === l.phase && p !== 'merged' && p !== 'delivered' && state.run.state === 'active';
+            const open = p === l.phase && !isOver(l) && state.run.state === 'active';
             return h('td', { class: p === l.phase ? 'current' : null, 'data-ms': open ? ms : null, 'data-at': open ? fetchedAt : null }, duration(ms));
           }),
         ),
@@ -1436,6 +1448,7 @@ function layerDetail(state, l) {
       field('Usage', usageText(state.usage?.layers?.[l.id])),
       // Text from a run is never a link: it shows as text.
       l.outcome === 'issue' || l.outcome === 'comment' ? field('Delivery', l.delivery ?? (l.phase === 'delivered' ? '-' : 'nothing went out yet: it needs your yes')) : null,
+      l.discarded ? field('Discarded', `at ${l.discarded.from.replace('_', ' ')}${l.discarded.parked ? ' (parked)' : ''}: ${l.discarded.reason}`) : null,
       field('Outcome', l.outcome !== 'pr' ? (l.report && state.plans.includes(l.report.replace(/^reports\//, '')) ? h('a', { href: planHref(l.report.replace(/^reports\//, '')) }, l.report.replace(/^reports\//, '')) : `${OUTCOME_LABEL[l.outcome] ?? l.outcome}, not delivered yet`) : 'pull request'),
     ),
     l.parked ? h('div', { class: 'parked' }, h('strong', null, `Parked at ${l.parked.phase}, round ${l.parked.round}, on ${l.parked.question}`)) : null,
@@ -1654,7 +1667,7 @@ function setTaskFilters(change) {
 
 /** The order of the Tasks rows: what waits for the user first, then work, then what is done. */
 const TASK_RANK = { needs_input: 0, in_progress: 1, todo: 2, done: 3 };
-const taskRank = (l) => TASK_RANK[l.column] * 2 + (l.phase === 'merged' || l.phase === 'delivered' ? 1 : 0);
+const taskRank = (l) => TASK_RANK[l.column] * 2 + (isOver(l) ? 1 : 0);
 
 function renderTasks({ runs, broken }) {
   const everyTasksRun = runs.filter((e) => e.run.kind === 'tasks');
@@ -1698,7 +1711,7 @@ function renderTasks({ runs, broken }) {
     const question = l.parked ? state.questions.find((q) => q.id === l.parked.question) : state.openQuestions.find((q) => q.layer === l.id);
     return h(
       'tr',
-      { class: l.column === 'needs_input' ? 'row-waiting' : l.phase === 'merged' || l.phase === 'delivered' ? 'row-merged' : null },
+      { class: l.column === 'needs_input' ? 'row-waiting' : isOver(l) ? 'row-merged' : null },
       h('td', null, badge(l.column.replace('_', ' '), `col-badge-${l.column}`)),
       h('td', null, h('a', { href: layerHref(state, l) }, l.task), h('div', { class: 'muted small' }, `${l.id} · `, h('a', { href: `#/run/${enc(state.run.id)}`, title: state.run.id }, state.run.title))),
       h('td', null, h('code', { title: state.run.checkout }, clone(state.run.checkout))),

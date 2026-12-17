@@ -22,6 +22,7 @@ import {
   park,
   readRun,
   resolve,
+  discard,
   rule,
   setLayer,
   setRun,
@@ -111,8 +112,12 @@ test('2. every command rejects a run id with a slash, .., capitals or spaces', (
 test('3. phase, round and tier accept only their values', () => {
   const root = tempRoot();
   const id = newRun(root);
-  // `delivered` is the end of a report layer only (see the O tests).
-  for (const value of PHASES.filter((p) => p !== 'delivered')) assert.equal(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', `phase=${value}`).code, 0);
+  // `delivered` is the end of a report layer only (see the O tests). `discarded` comes only from `discard` (the DS tests).
+  const settable = PHASES.filter((p) => p !== 'delivered' && p !== 'discarded');
+  assert.equal(settable.length, PHASES.length - 2);
+  for (const value of settable) assert.equal(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', `phase=${value}`).code, 0);
+  assert.match(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', 'phase=discarded').stderr, /phase=discarded comes only from: discard --run/);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').phase, PHASES.at(-3));
   assert.equal(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', 'phase=done').code, 1);
   assert.equal(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', 'round=4').code, 1);
   assert.equal(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', 'round=-1').code, 1);
@@ -2540,4 +2545,250 @@ test('PC2. park takes the same pros and cons; --id takes none; the merge yes is 
   const sid = newRun(stack, 1);
   const merge = JSON.parse(cli(stack, 'ask', '--run', sid, '--session-only', '--merge', '--question', 'Merge the stack?', '--option', '#12').stdout).id;
   assert.equal(readRun(stack, sid).openQuestions.find((q) => q.id === merge).authorization, true);
+});
+
+// ── Discard : a task that the user ends with no outcome ─────────────────────────────
+
+/** Read the events of a run. */
+function eventsOf(root, id) {
+  return readFileSync(path.join(root, id, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+}
+
+test('DS1. discard ends a queued task: the record stays, the next task moves, and nothing changes it after', () => {
+  const root = tempRoot();
+  const id = newTasksRun(root, 3);
+  const before = eventCount(root, id);
+  const out = JSON.parse(cli(root, 'discard', '--run', id, '--layer', 'l1', '--reason', 'the user: not needed any more').stdout);
+  assert.deepEqual(out, { layer: 'l1', phase: 'discarded', from: 'queued', withdrawn: [], pr: null, branch: null, runState: 'active' });
+  const state = readRun(root, id);
+  const l1 = state.layers.find((l) => l.id === 'l1');
+  assert.equal(l1.phase, 'discarded');
+  assert.equal(l1.column, 'done');
+  assert.equal(l1.discarded.reason, 'the user: not needed any more');
+  assert.equal(l1.discarded.from, 'queued');
+  assert.match(l1.discarded.ts, ISO);
+  // The layer stays in the run, so no id is given twice.
+  assert.deepEqual(state.layers.map((l) => l.id).sort(), ['l1', 'l2', 'l3']);
+  assert.equal(state.next, 'l2');
+  // Two events: the phase change in its default form (the admin phase times read it), and the reason.
+  const added = eventsOf(root, id).slice(before);
+  assert.deepEqual(added.map((e) => [e.type, e.layer]), [['layer_phase', 'l1'], ['discard', 'l1']]);
+  assert.equal(added[0].summary, 'queued -> discarded');
+  assert.match(added[1].summary, /l1 discarded at queued: the user: not needed any more/);
+  assert.match(show(root, id), /DISCARDED at queued: the user: not needed any more/);
+  // Final: no second discard, no layer write, no question, no park.
+  assert.match(cli(root, 'discard', '--run', id, '--layer', 'l1', '--reason', 'again').stderr, /l1 is already discarded/);
+  assert.match(cli(root, 'layer', '--run', id, '--layer', 'l1', '--set', 'phase=queued').stderr, /l1 is discarded: no command changes it/);
+  assert.match(cli(root, 'ask', '--run', id, '--layer', 'l1', '--question', 'Why?').stderr, /l1 is discarded: it takes no question/);
+  assert.match(cli(root, 'park', '--run', id, '--layer', 'l1', '--question', 'Why?', '--tip', 'a'.repeat(40)).stderr, /l1 is discarded: it is never parked/);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').phase, 'discarded');
+  // The refusals wrote no event.
+  assert.equal(eventCount(root, id), before + 2);
+});
+
+test('DS2. discard refuses with no reason, a reason of two lines, a session with no terminal, finished work and a restack', () => {
+  const root = tempRoot();
+  const id = newRun(root, 3);
+  const refused = (env, ...args) => main(['discard', '--run', id, ...args], { TASK_MANAGER_RUNS: root, ...env });
+  assert.match(refused({}, '--layer', 'l1').stderr, /--reason is required/);
+  assert.match(refused({}, '--layer', 'l1', '--reason', '  ').stderr, /reason is required/);
+  assert.match(refused({}, '--layer', 'l1', '--reason', 'one\ntwo').stderr, /reason must be one line/);
+  assert.match(refused({}, '--layer', 'l1', '--reason', 'x'.repeat(1001)).stderr, /longer than 1000/);
+  assert.match(refused({}, '--layer', 'l9', '--reason', 'r').stderr, /no layer l9/);
+  // Only the user asks for a discard: a session that nobody reads never does one.
+  const unwatched = refused({ TASK_MANAGER_NO_TERMINAL: '1' }, '--layer', 'l1', '--reason', 'r');
+  assert.equal(unwatched.code, 1);
+  assert.match(unwatched.stderr, /a session with no terminal cannot discard a task/);
+  // A merged task has its outcome.
+  phase(root, id, 'l1', 'implementing');
+  setLayer(root, id, 'l1', [['pr', '5'], ['phase', 'pr_open']]);
+  setLayer(root, id, 'l1', [['phase', 'merged']]);
+  assert.match(refused({}, '--layer', 'l1', '--reason', 'r').stderr, /l1 is merged: its work is over/);
+  // A restack rewrites the branches: the discard waits for its end.
+  setRun(root, id, [['stage', 'restack']]);
+  assert.match(refused({}, '--layer', 'l2', '--reason', 'r').stderr, /at the stage restack; discard the task after the restack/);
+  setRun(root, id, [['stage', 'layers']]);
+  assert.equal(refused({}, '--layer', 'l2', '--reason', 'r').code, 0);
+  // Each refusal wrote nothing.
+  const phases = readRun(root, id).layers.map((l) => [l.id, l.phase]);
+  assert.deepEqual(phases.sort(), [['l1', 'merged'], ['l2', 'discarded'], ['l3', 'queued']]);
+
+  // A delivered report has its outcome too.
+  const reports = tempRoot();
+  const rid = initRun(reports, { title: 'Why', checkout: CHECKOUT, request: 'r', kind: 'tasks', layers: [{ task: 'a', source: 's', tier: 'S', tierReason: 'r', outcome: 'report' }] }).id;
+  writeFileSync(path.join(reports, rid, 'reports', 'report-a.md'), 'x');
+  setLayer(reports, rid, 'l1', [['phase', 'implementing']]);
+  setLayer(reports, rid, 'l1', [['report', 'reports/report-a.md'], ['phase', 'delivered']]);
+  assert.throws(() => discard(reports, rid, 'l1', { reason: 'r' }), /l1 is delivered: its work is over/);
+});
+
+test('DS3. discard of a parked task clears the park, withdraws its questions only, and frees the checkout', () => {
+  const root = tempRoot();
+  const id = newRun(root, 3);
+  phase(root, id, 'l1', 'implementing');
+  const parkedOn = park(root, id, 'l1', { question: 'Widen the scope?', tip: 'a'.repeat(40) }).id;
+  const other = ask(root, id, { layer: 'l1', question: 'Which name?' }).id;
+  const runLevel = ask(root, id, { question: 'Use the new API?' }).id;
+  phase(root, id, 'l2', 'implementing');
+  // One checkout, one writer: l3 cannot start while l2 works.
+  assert.throws(() => phase(root, id, 'l3', 'implementing'), /one checkout has one writer/);
+  const out = discard(root, id, 'l1', { reason: 'the user drops it' });
+  assert.deepEqual(out.withdrawn, [parkedOn, other]);
+  assert.equal(out.from, 'implementing');
+  const state = readRun(root, id);
+  const l1 = state.layers.find((l) => l.id === 'l1');
+  assert.equal(l1.parked, null);
+  assert.equal(l1.discarded.parked, true);
+  assert.equal(l1.column, 'done');
+  assert.deepEqual(state.openQuestions.map((q) => q.id), [runLevel]);
+  assert.match(cli(root, 'answer', '--run', id, '--id', parkedOn, '--answer', 'yes').stderr, /withdrawn when a task was discarded; it takes no answer/);
+  assert.match(show(root, id), /DISCARDED at implementing \(parked\): the user drops it/);
+  assert.match(show(root, id), new RegExp(`${parkedOn} \\(l1\\): Widen the scope\\? \\[withdrawn when a task was discarded\\]`));
+  // The discard of the layer in work frees the checkout for the next one.
+  discard(root, id, 'l2', { reason: 'the user stopped it' });
+  assert.equal(readRun(root, id).working.length, 0);
+  phase(root, id, 'l3', 'implementing');
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l3').phase, 'implementing');
+});
+
+test('DS4. discard refuses while a task that is not over depends on it, and names that task', () => {
+  const root = tempRoot();
+  const id = initRun(root, {
+    title: 'Measure',
+    checkout: CHECKOUT,
+    request: 'r',
+    kind: 'tasks',
+    layers: [
+      { task: 'find the cause', source: 's', tier: 'S', tierReason: 'r', outcome: 'report' },
+      { task: 'fix it', source: 's', tier: 'M', tierReason: 'r', dependsOn: [1] },
+      { task: 'fix the docs', source: 's', tier: 'S', tierReason: 'r', dependsOn: [1] },
+    ],
+  }).id;
+  assert.throws(() => discard(root, id, 'l1', { reason: 'r' }), /l2, l3 depend on l1, directly or through other layers, and would wait for it for ever. Discard them first, or change their dependsOn so that it no longer reaches l1/);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').phase, 'queued');
+  // On the user's answer: one dependent goes too, the other no longer waits.
+  discard(root, id, 'l2', { reason: 'goes with l1' });
+  setLayer(root, id, 'l3', [['dependsOn', '']]);
+  discard(root, id, 'l1', { reason: 'not needed' });
+  const state = readRun(root, id);
+  assert.deepEqual(state.layers.map((l) => [l.id, l.phase]).sort(), [['l1', 'discarded'], ['l2', 'discarded'], ['l3', 'queued']]);
+  assert.equal(state.next, 'l3');
+});
+
+test('DS5. a finished run takes the discard of a task whose PR is open, and gives the PR and the branch to clean up', () => {
+  const root = tempRoot();
+  const id = newTasksRun(root, 2);
+  phase(root, id, 'l1', 'implementing');
+  setLayer(root, id, 'l1', [['branch', 'fix/one'], ['pr', '41'], ['prUrl', 'https://github.com/o/r/pull/41'], ['phase', 'pr_open']]);
+  setRun(root, id, [['state', 'finished']]);
+  const out = JSON.parse(cli(root, 'discard', '--run', id, '--layer', 'l1', '--reason', 'the user closed the PR').stdout);
+  assert.equal(out.runState, 'finished');
+  assert.equal(out.branch, 'fix/one');
+  assert.deepEqual(out.pr, { number: 41, url: 'https://github.com/o/r/pull/41' });
+  const state = readRun(root, id);
+  assert.equal(state.run.state, 'finished');
+  assert.equal(state.layers.find((l) => l.id === 'l1').phase, 'discarded');
+  // The run is still closed for every other write.
+  assert.match(cli(root, 'layer', '--run', id, '--layer', 'l2', '--set', 'round=1').stderr, /is finished; reopen it first/);
+});
+
+test('DS6. in a stack run, the PR of a discarded layer is not an open PR for add', () => {
+  const root = tempRoot();
+  const id = newRun(root, 1);
+  phase(root, id, 'l1', 'implementing');
+  setLayer(root, id, 'l1', [['pr', '11'], ['phase', 'pr_open']]);
+  setRun(root, id, [['stack', '7']]);
+  discard(root, id, 'l1', { reason: 'the user closed #11' });
+  addLayers(root, id, layers(1));
+  // No PR is open, so the stack number goes, as after a merge of every PR.
+  assert.equal(readRun(root, id).run.stack, null);
+});
+
+test('DS7. a dependent behind a layer whose work is over still blocks the discard', () => {
+  const root = tempRoot();
+  // A stack run: l1 a PR, l2 a delivered report on it, l3 on l2.
+  const id = initRun(root, {
+    title: 'Chain',
+    checkout: CHECKOUT,
+    request: 'r',
+    layers: [
+      { task: 'a', source: 's', tier: 'M', tierReason: 'r' },
+      { task: 'b', source: 's', tier: 'S', tierReason: 'r', outcome: 'report', dependsOn: [1] },
+      { task: 'c', source: 's', tier: 'M', tierReason: 'r', dependsOn: [2] },
+    ],
+  }).id;
+  phase(root, id, 'l1', 'implementing');
+  setLayer(root, id, 'l1', [['pr', '11'], ['phase', 'pr_open']]);
+  writeFileSync(path.join(root, id, 'reports', 'report-b.md'), 'x');
+  phase(root, id, 'l2', 'implementing');
+  setLayer(root, id, 'l2', [['report', 'reports/report-b.md'], ['phase', 'delivered']]);
+  assert.equal(readRun(root, id).next, 'l3');
+  assert.throws(() => discard(root, id, 'l1', { reason: 'r' }), /^Error: l3 depends on l1, directly or through other layers/);
+  assert.equal(readRun(root, id).layers.find((l) => l.id === 'l1').phase, 'pr_open');
+  // On the user's answer, l3 no longer reaches l1: then the discard goes through, and l3 can still start.
+  setLayer(root, id, 'l3', [['dependsOn', '']]);
+  discard(root, id, 'l1', { reason: 'the user closed #11' });
+  assert.equal(readRun(root, id).next, 'l3');
+});
+
+test('DS8. add and layer --set dependsOn refuse a dependency that reaches a discarded layer', () => {
+  const root = tempRoot();
+  const id = initRun(root, {
+    title: 'Deps',
+    checkout: CHECKOUT,
+    request: 'r',
+    kind: 'tasks',
+    layers: [
+      { task: 'a', source: 's', tier: 'S', tierReason: 'r', outcome: 'report' },
+      { task: 'b', source: 's', tier: 'S', tierReason: 'r', outcome: 'report', dependsOn: [1] },
+      { task: 'c', source: 's', tier: 'S', tierReason: 'r', outcome: 'report' },
+    ],
+  }).id;
+  // l2 is over (delivered) and depends on l1; then l1 is discarded.
+  writeFileSync(path.join(root, id, 'reports', 'report-b.md'), 'x');
+  const file = path.join(root, id, 'run.json');
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(onDisk.layers[1], { phase: 'delivered', report: 'reports/report-b.md' });
+  writeFileSync(file, JSON.stringify(onDisk));
+  discard(root, id, 'l1', { reason: 'r' });
+  const entry = (dependsOn) => [{ task: 'd', source: 's', tier: 'S', tierReason: 'r', outcome: 'report', dependsOn }];
+  assert.throws(() => addLayers(root, id, entry([1])), /layer 4: dependsOn reaches the discarded l1, which never gets its outcome/);
+  assert.throws(() => addLayers(root, id, entry([2])), /layer 4: dependsOn reaches the discarded l1/);
+  assert.equal(readRun(root, id).layers.length, 3);
+  assert.throws(() => setLayer(root, id, 'l3', [['dependsOn', 'l1']]), /layer l3: dependsOn reaches the discarded l1/);
+  assert.throws(() => setLayer(root, id, 'l3', [['dependsOn', 'l2']]), /reaches the discarded l1/);
+  assert.deepEqual(readRun(root, id).layers.find((l) => l.id === 'l3').dependsOn, []);
+  // A dependency that reaches no discarded layer still works.
+  addLayers(root, id, entry([3]));
+  assert.equal(readRun(root, id).layers.length, 4);
+});
+
+test('DS9. in a stack run, the discard of a PR layer withdraws the open merge question and clears CI; an answered merge yes refuses it', () => {
+  const root = tempRoot();
+  const id = newRun(root, 2);
+  phase(root, id, 'l1', 'implementing');
+  setLayer(root, id, 'l1', [['pr', '11'], ['phase', 'pr_open']]);
+  phase(root, id, 'l2', 'implementing');
+  setLayer(root, id, 'l2', [['pr', '12'], ['phase', 'pr_open']]);
+  setRun(root, id, [['stage', 'finish'], ['ciPr', '12'], ['ciResult', 'pass']]);
+  const mergeQ = ask(root, id, { question: 'Merge the stack? Top #12', options: ['#12'], sessionOnly: true, merge: true }).id;
+  const other = ask(root, id, { question: 'Which follow-ups to file?' }).id;
+  const out = discard(root, id, 'l2', { reason: 'the user closed #12' });
+  assert.deepEqual(out.withdrawn, [mergeQ]);
+  const state = readRun(root, id);
+  assert.equal(state.run.ci, null);
+  assert.deepEqual(state.openQuestions.map((q) => q.id), [other]);
+  assert.match(eventsOf(root, id).at(-1).summary, /withdrew q1; CI record cleared/);
+
+  // A merge yes that is answered, with no "acted on" note, names the old top: the discard waits.
+  const again = tempRoot();
+  const sid = newRun(again, 2);
+  phase(again, sid, 'l1', 'implementing');
+  setLayer(again, sid, 'l1', [['pr', '21'], ['phase', 'pr_open']]);
+  const yes = ask(again, sid, { question: 'Merge the stack?', options: ['#21'], sessionOnly: true, merge: true }).id;
+  answer(again, sid, yes, '#21');
+  assert.throws(() => discard(again, sid, 'l1', { reason: 'r' }), new RegExp(`merge yes that is not done \\(${yes}\\)`));
+  // A layer with no PR does not touch the merge: a queued layer goes at once.
+  discard(again, sid, 'l2', { reason: 'r' });
+  assert.equal(readRun(again, sid).layers.find((l) => l.id === 'l2').phase, 'discarded');
 });

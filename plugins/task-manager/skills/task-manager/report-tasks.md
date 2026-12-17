@@ -131,7 +131,7 @@ can start now.
 When `L next` gives `null`, no layer is parked, and its `held` list is empty, go to the finish of
 your kind file. If a layer waits for an answer, the run waits: "Choose the next layer" in `core.md`. In its
 final report, a report layer shows the path of its report in place of a PR. A tasks run in which
-every task is `delivered` has nothing that waits for a merge. After the final report, set it to
+every task is `delivered` or `discarded` has nothing that waits for a merge. After the final report, set it to
 `paused` while the follow-up question or the question of "Update the repository profile" is
 open. When each one has its answer and its action, or when you asked neither, run
 `L run --set stage=finish --set state=finished --set nextStep=null`.

@@ -189,9 +189,10 @@ gh api "repos/{owner}/{repo}/stacks/<stack>" \
     layer below. Correct the ledger or the base. Do not unstack.
   - A 403 or 404 on a create or add means that writes to stacks are not available. Record
     "no GitHub stacks" as in Phase 0, step 1, and continue with the base chain only.
-- **A PR closes without a merge, or a layer drops out.** The PR above it keeps the closed branch
-  as its base, and you cannot change the base inside a stack. The branches above also still hold
-  the commits of the closed layer. Stop and tell the user. Ask for one yes for two actions
+- **A PR closes without a merge, or a layer drops out.** A discard of a layer ("Discard a task" in
+  `core.md`) is a drop-out when the layer has an open PR, or a branch that a layer above uses as
+  its base. The PR above it keeps the closed branch as its base, and you cannot change the base
+  inside a stack. The branches above also still hold the commits of the closed layer. Stop and tell the user. Ask for one yes for two actions
   (hard rule 6), with `L ask --session-only --authorization`: the unstack, and the removal of the closed layer's commits from the branches
   above. After the yes:
   1. Unstack: `gh api -X POST "repos/{owner}/{repo}/stacks/<stack>/unstack" -i`. A 204 means
@@ -377,7 +378,7 @@ base of the PR above.
    that branch as its base (`gh pr list --base <branch> --state open` gives nothing), and by the
    rules of steps 4 to 6 of "Cleanup after a merge" in `independent.md`: the switch away from the
    branch, the local delete, the remote delete.
-5. Set the final state. If every `pr` layer is `merged`, the merge question has nothing left to
+5. Set the final state. If every `pr` layer is `merged` or `discarded`, the merge question has nothing left to
    ask: if it is open, close it with `L answer --id <id> --answer "merged by the user"`. Then, if
    no question is open and the run is not `finished` yet, run
    `L run --set state=finished --set nextStep=null`. If the run is `finished` already, do nothing.

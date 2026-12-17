@@ -213,3 +213,35 @@ test('PG3. the focus question is marked, a closed one opens its section, and an 
   page("location.hash = '#/run/x/question/q2'");
   assert.deepEqual({ ...page('parseHash()') }, { name: 'questions', id: 'x', question: 'q2' });
 });
+
+test('PG-D. a discarded task shows its mark and reason, sits with the work that is over, and its question says why it is closed', () => {
+  const page = loadPage();
+  const before = makeRun();
+  const root = path.join(path.dirname(before.run.checkout), 'runs');
+  const id = before.run.id;
+  core.discard(root, id, 'l1', { reason: 'the user: search is out of scope' });
+  const state = readRun(root, id);
+  const l1 = state.layers.find((l) => l.id === 'l1');
+  assert.equal(l1.column, 'done');
+  // No time adds up after the discard: it is a final phase, like a merge.
+  assert.ok(state.phaseTimes.l1.implementing >= 0);
+  assert.equal(state.phaseTimes.l1.discarded, undefined);
+
+  const card = page('layerCard')(state, l1);
+  assert.match(card.textContent, /discarded/);
+  assert.match(card.textContent, /Discarded at implementing: the user: search is out of scope/);
+  assert.equal(byClass(card, 'parked').length, 0, 'a discarded task is no longer parked');
+
+  // The Done column: the discarded task is in the group of the work that is over, not with the open PRs.
+  const groups = page('doneGroups')([{ state, l: l1 }], 'k', false).filter(Boolean);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].tagName, 'DETAILS');
+  assert.match(groups[0].textContent, /Merged, delivered or discarded1/);
+
+  // The question that parked it is withdrawn, and the page says why.
+  const parked = state.questions.find((q) => q.question === 'Which index?');
+  assert.equal(parked.withdrawn, true);
+  assert.match(page('answerBlocked')(state, parked).textContent, /Withdrawn when a task of the project was discarded/);
+  // An older withdrawal with no `by` still reads as an archive.
+  assert.match(page('answerBlocked')(state, { ...parked, by: undefined }).textContent, /Withdrawn by the archive/);
+});
