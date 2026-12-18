@@ -29,8 +29,8 @@ export const STALE_MS = 60 * 60 * 1000;
 const IN_PROGRESS = new Set(['implementing', 'review', 'fixing', 'final_checks', 'opening_pr']);
 /** Phases of a layer whose branch can be the base of another layer, or whose work is finished. */
 const ANCHOR = new Set(['pr_open', 'merged', 'delivered']);
-/** Phases in which a layer's work is over: no time adds up in them. */
-export const FINAL = new Set(['merged', 'delivered']);
+/** Phases in which a layer's work is over: no time adds up in them. A discard ends a task with no outcome. */
+export const FINAL = new Set(['merged', 'delivered', 'discarded']);
 /** The default summary of a `layer_phase` event, written by the helper: `<from> -> <to>`. */
 const PHASE_SUMMARY = /^([a-z_]+) -> ([a-z_]+)$/;
 

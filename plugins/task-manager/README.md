@@ -49,6 +49,7 @@ There is one skill, `task-manager`. It starts only when you invoke it
 /task-manager add <run-id> "also add a CSV export"
 /task-manager changes <run-id> l2 "also cover the empty state"
 /task-manager merged <run-id> l2
+/task-manager discard <run-id> l3 "not needed any more"
 /task-manager setup
 /task-manager usage-gate on
 /task-manager admin
@@ -69,6 +70,25 @@ stack. A run at its finish goes back to work. In a stack run, the CI result of t
 cleared, and an open merge question is withdrawn and asked again at the new finish. A finished
 run must be reopened first. A stack run takes new tasks only when it is stable: no restack in
 work, no merge in work, and no other open question that only the session can answer.
+
+To end a task with no outcome, use `/task-manager discard <run-id> <task> [<reason>]`, or ask for
+it in the session that works on the run. "Remove", "drop", "cancel" and "close as discarded" all
+mean this one action. The rules of a discard:
+
+- Only you ask for a discard. The orchestrator never discards a task on its own judgement, also
+  when the task fails, is blocked or looks unnecessary. It never offers a discard as an option of
+  its own questions. The one exception is a task that depends on the task that you discard: it
+  asks whether that task goes too.
+- A session with no terminal cannot discard. The dashboard has no discard action.
+- The task stays in the run with its history and your reason, and the dashboard shows it as
+  discarded. Its open questions are withdrawn. No task id is given again.
+- A discard changes nothing on GitHub and in git by itself. If the task has a PR or a branch, the
+  orchestrator closes or deletes it only when you say so.
+- A merged PR and a delivered report cannot be discarded.
+- The discarded task moves down in the order, below the tasks that still move, so it is never the
+  top of a stack.
+- If GitHub merges the PR of a discarded task later, the ledger records the merge. The dashboard
+  shows the GitHub state of that PR, and "Mark as finished" names it while it can still be open.
 
 One checkout has one writer, and the ledger enforces it at the start of each task. Report tasks
 change nothing in the checkout, so up to 4 of them can work at the same time when the profile
@@ -399,8 +419,9 @@ Origin and the `X-Task-Manager-Admin` header.
 ## What is enforced, and what is not
 
 The ledger script enforces the data rules: valid phases and states for each outcome, one active
-run for each checkout, a closed finished run, a lock on each run, and a report file that exists
-before a report task is `delivered`. Everything else is a prompt: the orchestrator and the agents
+run for each checkout, a closed finished run, a lock on each run, a report file that exists
+before a report task is `delivered`, and a discard that is final, has a reason, and never comes
+from a session with no terminal. Everything else is a prompt: the orchestrator and the agents
 follow `core.md` and the briefs. The plugin's only hooks are the two of the usage gate: they
 record usage-limit events, only while the gate is on, and they never block anything.
 

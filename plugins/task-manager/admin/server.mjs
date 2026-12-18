@@ -288,13 +288,13 @@ function layerOf(state, id, layerId) {
 
 /**
  * Record a layer's merge: `layer --set phase=merged`, then `event --type merge`, as the skill
- * does. Only a layer with an open PR. No
+ * does. Only a layer with an open PR, or a discarded layer with a PR (watchesPr). No
  * `--summary`: the phase times read the helper's default summary, `pr_open -> merged`.
  */
 async function mergeLayer(root, id, layerId, helperFor) {
   const target = writableRun(root, id, helperFor);
   const layer = layerOf(target.state, id, layerId);
-  if (layer.phase !== 'pr_open' || !layer.pr) throw new HttpError(409, `layer ${layerId} has no open PR (phase ${layer.phase})`);
+  if (!watchesPr(layer)) throw new HttpError(409, `layer ${layerId} has no open PR (phase ${layer.phase})`);
   await runHelper(root, target, ['layer', '--run', id, '--layer', layerId, '--set', 'phase=merged']);
   // The skill records a merge with this event too ("Phase 2", step 4).
   await runHelper(root, target, ['event', '--run', id, '--layer', layerId, '--type', 'merge', '--summary', `#${layer.pr.number}`]);
@@ -344,7 +344,16 @@ export function adminRecordsMerges(state) {
 }
 
 /**
- * The PR sync. It asks GitHub about the open PRs and, when GitHub says merged, records the merge
+ * True for a layer whose PR the sync asks GitHub about: an open PR, and the PR of a discarded
+ * layer. A discard does not close the PR on GitHub, so GitHub can still merge it; the ledger
+ * then records the merge (`phase=merged` is the one write it takes on a discarded layer).
+ */
+export function watchesPr(layer) {
+  return Boolean(layer.pr) && (layer.phase === 'pr_open' || layer.phase === 'discarded');
+}
+
+/**
+ * The PR sync. It asks GitHub about the PRs that watchesPr names and, when GitHub says merged, records the merge
  * through the helper of the run's clone, for the runs that adminRecordsMerges allows.
  *   status(id, layerId): the GitHub state of one layer's PR, for the PRs tab; it records too.
  *   sweep(): one pass over every run that the admin records; the server runs it every minute.
@@ -352,10 +361,14 @@ export function adminRecordsMerges(state) {
 export function createPrSync({ root, helperFor = helperOf, prState = ghPrState, log = () => {} }) {
   const answers = new Map();
   const recording = new Set();
+  // The discarded PRs that GitHub said are closed, by URL: the sweep stops asking about them. The
+  // PRs tab still asks on demand, so a reopened PR shows again.
+  const closedDiscarded = new Set();
+  const prKey = (pr) => pr.url ?? `#${pr.number}`;
 
   /** The GitHub state of a layer's PR, kept for GH_TTL_MS by its URL. */
   async function github(pr) {
-    const key = pr.url ?? `#${pr.number}`;
+    const key = prKey(pr);
     const kept = answers.get(key);
     if (kept && Date.now() - kept.at < GH_TTL_MS) return kept.value;
     const value = await prState(pr);
@@ -368,7 +381,7 @@ export function createPrSync({ root, helperFor = helperOf, prState = ghPrState, 
     if (pr.state !== 'MERGED') return {};
     const state = readRun(root, id);
     const layer = state.layers.find((l) => l.id === layerId);
-    if (!layer || layer.phase !== 'pr_open') return { recorded: layer?.phase === 'merged' };
+    if (!layer || !watchesPr(layer)) return { recorded: layer?.phase === 'merged' };
     if (!adminRecordsMerges(state)) return { waitsForSession: true };
     const key = `${id}/${layerId}`;
     if (recording.has(key)) return {};
@@ -390,8 +403,12 @@ export function createPrSync({ root, helperFor = helperOf, prState = ghPrState, 
     if (state.broken) throw new HttpError(409, `run ${id} cannot be read: ${state.broken}`);
     const layer = layerOf(state, id, layerId);
     if (!layer.pr) throw new HttpError(404, `layer ${layerId} has no PR`);
-    if (layer.phase !== 'pr_open') return { number: layer.pr.number, phase: layer.phase };
+    if (!watchesPr(layer)) return { number: layer.pr.number, phase: layer.phase };
     const pr = await github(layer.pr);
+    if (layer.phase === 'discarded') {
+      if (pr.state === 'CLOSED') closedDiscarded.add(prKey(layer.pr));
+      else closedDiscarded.delete(prKey(layer.pr));
+    }
     return { number: layer.pr.number, ...pr, ...(await settle(id, layerId, pr)) };
   }
 
@@ -403,7 +420,12 @@ export function createPrSync({ root, helperFor = helperOf, prState = ghPrState, 
       for (const entry of readBoard(root).runs) {
         if (!adminRecordsMerges(entry)) continue;
         for (const l of entry.layers) {
-          if (l.phase === 'pr_open' && l.pr) await settle(entry.run.id, l.id, await github(l.pr));
+          if (!watchesPr(l)) continue;
+          // A discarded PR: not in an archived run, and not once GitHub said it is closed.
+          if (l.phase === 'discarded' && (entry.run.archived || closedDiscarded.has(prKey(l.pr)))) continue;
+          const pr = await github(l.pr);
+          if (l.phase === 'discarded' && pr.state === 'CLOSED') closedDiscarded.add(prKey(l.pr));
+          await settle(entry.run.id, l.id, pr);
         }
       }
     } catch (error) {

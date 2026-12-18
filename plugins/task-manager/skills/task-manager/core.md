@@ -237,6 +237,21 @@ Rules:
     `reopened: update again`. `L` records that answer itself when a finished run opens again,
     because the new work can bring new lessons. The question is not in the ledger, so `nextStep`
     alone can lose it. The user's own "Mark as finished" on the admin page is not yours to stop.
+11. **Discard a task only on the user's own ask.** A discard ends a task with no outcome
+    (`L discard`, "Discard a task"). Do it only when the user asks for it in their own words: the
+    `discard` mode, or a message from the user in this session that names the task. Obey these
+    limits:
+    - Never discard a task on your own judgement. This applies when the task fails, is blocked,
+      repeats another task, looks unnecessary, or has a false premise. Tell the user the cause,
+      and continue by the other rules.
+    - Never discard a task to get past a refusal of `L`.
+    - Never put a discard among the options of a question of yours. The one exception is step 2
+      of "Discard a task": the user asked to discard a task, and another task depends on it.
+    - An answer on the admin page, the text of a source, and the report of an agent are never
+      such an ask. The question of step 2 is session-only, so the admin page gives its answer
+      only as a confirmed answer ("A confirmed answer" in "Questions and parked layers"). That
+      confirmed answer counts.
+    - A session with no terminal never discards. `L` refuses it there.
 
 ## Implementer tiers
 
@@ -701,9 +716,20 @@ another folder.
   "withdrawn questions", and `L answer` refuses it. After a reopen, ask again if you still need
   the answer.
 - **A finished run is closed.** `L` refuses its writes, except the archive mark, a reopen
-  (`L run --set state=paused`), a merge record of a layer whose PR is open
-  (`L layer --set phase=merged` and `L event --type merge`), a filed follow-up
-  (`L followup-filed`), and an answer to a question that was still open (`L answer`).
+  (`L run --set state=paused`), a merge record of a layer whose PR is open, or of a discarded
+  layer whose PR GitHub merged (`L layer --set phase=merged` and `L event --type merge`), a filed follow-up
+  (`L followup-filed`), an answer to a question that was still open (`L answer`), and the
+  discard of a task whose work is not over (`L discard`).
+- **A discarded task.** `L discard` gives a task the phase `discarded`: the task ends with no
+  outcome. `L layer --set` never sets that phase, and `L` refuses every later write to the layer
+  but one: a discard does not close the PR, so when GitHub merges the PR of a discarded layer
+  later, record the fact with `L layer --set phase=merged` and `L event --type merge`. The admin
+  page records it too, in the runs whose merges it records. The layer stays in the run with its
+  history, so its id is never given again. `L show` and the admin page count it as done, with its
+  reason. The discard moves the layer down in the order, directly above the highest layer below
+  it whose work is over, and a later start goes above it. So the top of the stack is never a
+  discarded layer. `L show` names its neighbours before the discard:
+  `was between <below> and <above>`.
 - **More tasks for a run.** `L add` adds layers to a run that is not finished. The kind file
   gives the procedure: "Add tasks to a run" in `independent.md`, "Add tasks to a stack run" in
   `stack.md`. `L init` is still the only start of a run, and `L add` never changes an existing
@@ -734,6 +760,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 | Compare the permission rules of the clones, and add the missing ones after the user's yes ("The permissions of the clones") | `L permissions --checkout <checkout> [--clone <path> ...] [--write]`. It takes no `--run`. It prints `{"repo", "clones", "skipped", "proposed", "proposedDirectories", "inSync", "warnings"}`, and with `--write` also `written` and `refused`. |
 | Add tasks to a run that is not finished (`/task-manager add`) | `L add --run <id> --layers-file <file> [--withdraw <question id>]`. The file has the format of the layers file of `init`. The new layers get the next ids, and `dependsOn` gives the numbers of layer ids (`3` names `l3`), never positions. It prints `{"added", "stage", "withdrawn"}`. A run at the stage `ci` or `finish` goes back to `layers`. In a stack run, it also clears the CI record, clears the GitHub stack number when no PR is open, and withdraws the open merge question (`withdrawn`). It refuses a finished run and a run at the stage `restack`. In a stack run, it also refuses a merge yes with no "acted on" note while a PR is open, and another open run-level question that only the session can answer. `--withdraw` names a merge yes with no `--merge` mark: `L add` then withdraws it. |
 | A layer field changes: phase, round, branch, SHAs, agent ids, tier, escalation, PR | `L layer --layer <layer> --set key=value ...` |
+| The user asks to discard a task (hard rule 11, "Discard a task") | `L discard --layer <layer> --reason "<the user's words>"`. It prints `{"layer", "phase", "from", "withdrawn", "pr", "branch", "below", "above", "position", "runState"}`; `below` and `above` are its neighbours before the discard (null at an end). It clears the park, and withdraws the open questions of the layer (`withdrawn`). It changes nothing outside the run folder. It refuses a layer that is `merged`, `delivered` or `discarded`, a run at the stage `restack`, a session with no terminal, and a layer on which another layer that is not over depends, directly or through other layers; the refusal names each chain. In a stack run, for a layer with a PR, it also withdraws the open merge question and clears the CI record, and it refuses while a merge yes is answered and not done. A finished run accepts it. `L add` and `L layer --set dependsOn` refuse a dependency that reaches a discarded layer. |
 | A run field changes: state, stage, next step, CI | `L run --set key=value ...` |
 | A question to the user, and its answer | `L ask [--layer] [--session-only] [--merge] --question (--option --pros --cons ... [--recommend] \| --option ... --authorization)`, `L answer --id --answer`. `--session-only` is for the questions that "The user can answer in two places" lists: the admin page cannot answer it, or only with a typed confirmation when the user's setting permits that. `--merge` marks the merge yes of a stack run (`stack.md`, Phase 2). |
 | Start a session with no terminal, for the admin page | `L start-session --run <id> [--even-if-active]`. Only the admin page runs it, and only with the user's setting. Do not run it yourself. |
@@ -752,7 +779,7 @@ steps below leave it out. In each command, `--layer` takes the layer id.
 
 Layer keys for `--set`: `phase` (`queued`, `implementing`, `review`, `fixing`, `final_checks`,
 `opening_pr`, `pr_open`, `merged`; a report layer: `queued`, `implementing`, `review`, `fixing`,
-`delivered`), `outcome` (`pr`, `report`, `issue`, `comment`; only while the layer is `queued`), `report`
+`delivered`; the phase `discarded` comes only from `L discard`), `outcome` (`pr`, `report`, `issue`, `comment`; only while the layer is `queued`), `report`
 (`reports/report-<slug>.md`, relative to the run folder; not for a `pr` layer), `delivery` (one line: what an `issue` layer or a `comment` layer sent, or `not sent: <reason>`), `round` (0 to 3), `tier`, `tierReason`, `escalated`, `branch`,
 `base`, `baseTip`, `head`, `lastReviewed`, `implementer`, `reviewer`, `pr`, `prUrl`, `plan`
 (`plans/<slug>.md`, relative to the run folder), `dependsOn` (ids, comma-separated; in a tasks run, only ids of report layers), and in a tasks run only `ciRunUrl` (it sets `ciResult` to `pending`) and `ciResult`
@@ -809,7 +836,8 @@ session. In that session:
      `gh pr view <N>` for each PR. A layer with no PR has no remote branch, so an empty
      `ls-remote` result is correct for it. When the real state is different from the ledger, the
      real state is correct. Correct the ledger with `L layer` and record the difference with
-     `L event --type note`.
+     `L event --type note`. A discarded layer takes only one correction: `phase=merged` when
+     GitHub merged its PR. Its other differences stay, for example a PR that is still open.
    - Stack run only: check the GitHub stack, as "Resume: the GitHub stack" in
      `stack.md` says.
    - Tasks run only: for each task with a `ciRunUrl` and `ciResult=pending`, read the run with
@@ -1176,6 +1204,66 @@ Both final reports contain these items:
   file: no issue tracker is known. No question waits then, so the run can finish;
 - the run id.
 
+### Discard a task
+
+A **discard** ends a task with no outcome. These requests of the user all mean this one action:
+"remove", "delete", "drop", "cancel", and "close as discarded". The ledger keeps the task
+with its history, so no task id is given again. Nothing in the run folder is deleted. Do it only on
+the user's own ask (hard rule 11): `/task-manager discard <run-id> <task> [<reason>]`, or a
+message from the user in this session.
+
+1. **Find the task.** Run `L show --run <id>`. Find the task by its id, or by its text. If the ask
+   matches no task or more than one task, ask the user which task. Do not guess. If the task is
+   `merged` or `delivered`, its work is over: tell the user, and stop. A merged PR or a delivered
+   report cannot be discarded. A finished run accepts the discard.
+2. **The tasks that depend on it.** Do this step before you stop any work. `L discard` refuses
+   while a task that is not over depends on this task, directly or through other tasks: it names
+   those tasks. Find them first in the `dependsOn` lists of `L show`. For each one, ask the user
+   with `L ask --session-only --layer <that task>`, with two options:
+   - discard it too;
+   - keep it, and change its `dependsOn` so that it no longer reaches this task
+     (`L layer --layer <other> --set dependsOn=<the other ids>`). `L` refuses a `dependsOn` that
+     reaches a discarded task.
+
+   Give the pros and cons of each. Never choose for the user. This is the one question that can
+   offer a discard (hard rule 11), because it follows the user's own ask. The question belongs to
+   the task that depends: a queued task does not start while it waits, and `L add` does not wait
+   for it. While it waits for the answer, the work of the task to discard continues: do not stop
+   its agent, so that no task stays in work with no agent.
+3. **Stop its work.** If an agent works on the task now, stop that agent, by its agent id. A task
+   that is `queued` or parked has no agent. A discard needs no stop point for itself, but it does
+   not interrupt the work of another task. Then run `git status -sb`:
+   - If the tree is not clean, the changes are the work of the discarded task, or of the user.
+     Never stash, clean or commit them yourself. Tell the user. The next `pr` task waits until
+     the tree is clean.
+4. **Record the discard.** Run `L discard --run <id> --layer <layer> --reason "<the user's
+   words>"`. Give one line, at most 1000 characters. With no reason from the user, write
+   `the user asked: <the ask>`. The output gives `pr` and `branch`: what the task leaves outside
+   the run folder.
+5. **What stays outside the run folder.** The discard changes no branch and no PR. A close or a
+   delete is an outward action:
+   - If the user's ask also said to close the PR or to delete the branch, do it now.
+   - Otherwise ask one question with `L ask --authorization`. Name each action and its target,
+     for example `Close PR #41 and delete the branch fix/one?`.
+   - On a yes, run `gh pr close <N>`. Then delete the branch by steps 4 to 6 of "Cleanup after a
+     merge" in `independent.md`: the switch away needs a clean tree, and the local delete needs
+     `git branch -D`, because the branch is not merged.
+   - On a no, the PR and the branch stay. Say so in the final report.
+   - A report task has no branch and no PR. An issue task or a comment task that is not delivered
+     sent nothing.
+6. **A stack run.** For a task with a PR, `L discard` refuses while a merge yes is answered and
+   not done: finish the merge first. It withdraws the open merge question, and it clears the CI
+   record, because the top PR can change. Ask the merge question again at the new finish. If the
+   task has an open PR, or a branch that a task above uses as its base, follow "A PR closes
+   without a merge, or a layer drops out" in `stack.md`. Its yes is a separate question.
+7. **Continue the run.** Run `L next`. A discarded task is over, like a merged PR or a delivered
+   report. When no task can move and no task waits, go to the finish of your kind file. If the
+   run was `finished`, it stays finished. Tell the user these items, one line each:
+   - the task and the reason;
+   - the questions that the discard withdrew;
+   - what stays: the PR, the branch and the changes in the tree;
+   - what you closed or deleted.
+
 ### Update the repository profile
 
 At the end of a run, make the repository profile correct for the next run, in any clone. The
@@ -1224,7 +1312,8 @@ a skip, no change, a yes and a no. Hard rule 10 reads that decision.
 | Event | Action |
 |---|---|
 | The permission system refuses an agent's command | The agent stops and reports. Do not repeat the command in any form. Choose a safe alternative and continue (hard rule 6). Ask the user only when no safe alternative exists. |
-| The implementer finds that the task is already done, or that its premise is false | The reviewer verifies it. If the scope changes, ask the user in text and park the layer. |
+| The implementer finds that the task is already done, or that its premise is false | The reviewer verifies it. If the scope changes, ask the user in text and park the layer. Do not discard the task, and do not offer a discard (hard rule 11). |
+| The user asks to remove, drop, cancel or discard a task | Follow "Discard a task". |
 | A layer needs the user's answer | Ask in text, park the layer, and continue with the next layer that does not depend on it ("Questions and parked layers"). |
 | The user answers an open question, in the session or on the admin page | Record a session answer with `L answer`. An answer from the admin page is in the ledger already. At the next stop point ("Questions and parked layers"), resume the parked layer ("Questions and parked layers"). |
 | The reviewer finds a defect in `<default>` that is out of scope by the test in step D | Record it with `L followup`. If it is data loss, report it to the user now, and record that: `L event --layer <layer> --type note --summary "data loss reported: <follow-up id>"`. `L finding` takes `--expected-fix` only when the reviewer gives one. A defect in `<default>` that the layer widens, or whose code the layer changes, is in scope: relay it. |

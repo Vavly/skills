@@ -12,7 +12,7 @@ import process from 'node:process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { STALE_MS, columnOf, isStale, listRuns, phaseTimes, readBoard, readRun } from '../reader.mjs';
-import { adminRecordsMerges, ghPrState, startAdminServer } from '../server.mjs';
+import { adminRecordsMerges, ghPrState, startAdminServer, watchesPr } from '../server.mjs';
 import { IDS, addOutsideLink, buildFixtureRoot } from './fixture.mjs';
 
 const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
@@ -561,6 +561,71 @@ test('P9. sweep records a merge in an active tasks run, because no restack waits
     assert.equal(phaseOf('l1'), 'pr_open');
   } finally {
     s.close();
+  }
+});
+
+test('P10. the PR of a discarded layer: the sync reads its GitHub state, and records the merge when GitHub merged it', async () => {
+  assert.equal(watchesPr({ phase: 'discarded', pr: { number: 1 } }), true);
+  assert.equal(watchesPr({ phase: 'discarded', pr: null }), false);
+  assert.equal(watchesPr({ phase: 'merged', pr: { number: 1 } }), false);
+  const discardL1 = (ownRoot) => {
+    const file = path.join(ownRoot, IDS.main, 'run.json');
+    const run = JSON.parse(readFileSync(file, 'utf8'));
+    Object.assign(run.layers.find((l) => l.id === 'l1'), { phase: 'discarded', discarded: { reason: 'r', from: 'pr_open', parked: false, ts: '2026-11-13T12:00:00Z' } });
+    writeFileSync(file, JSON.stringify(run));
+  };
+  // Still open on GitHub: the page shows it, and nothing is written.
+  const open = gitHub({ 901: 'OPEN' });
+  const one = await finishSetup(STUB, open.prState, 'paused');
+  try {
+    discardL1(one.ownRoot);
+    const body = json(await request(one.s, `/api/runs/${IDS.main}/layers/l1/pr`));
+    assert.equal(body.state, 'OPEN');
+    assert.equal(one.phaseOf('l1'), 'discarded');
+    assert.equal(one.helperCall(), null);
+  } finally {
+    one.s.close();
+  }
+  // Merged on GitHub later: the sweep records it, as for an open PR.
+  const merged = gitHub({ 901: 'MERGED' });
+  const two = await finishSetup(STUB, merged.prState, 'paused');
+  try {
+    discardL1(two.ownRoot);
+    await two.s.prSync.sweep();
+    assert.equal(two.phaseOf('l1'), 'merged');
+    assert.deepEqual(two.helperCall().args, ['event', '--run', IDS.main, '--layer', 'l1', '--type', 'merge', '--summary', '#901']);
+  } finally {
+    two.s.close();
+  }
+  // Closed on GitHub: the sweep asks once, then stops. An archived run is never asked.
+  const closed = gitHub({ 901: 'CLOSED' });
+  const three = await finishSetup(STUB, closed.prState, 'paused');
+  try {
+    discardL1(three.ownRoot);
+    await three.s.prSync.sweep();
+    // Two minutes later the kept answer is old: only the memo of the closed PR stops the call.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 120_000;
+    try {
+      await three.s.prSync.sweep();
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(closed.calls.filter(([, number]) => number === 901).length, 1);
+    assert.equal(three.phaseOf('l1'), 'discarded');
+  } finally {
+    three.s.close();
+  }
+  const archived = gitHub({ 901: 'OPEN' });
+  const four = await finishSetup(STUB, archived.prState, 'paused');
+  try {
+    discardL1(four.ownRoot);
+    const file = path.join(four.ownRoot, IDS.main, 'run.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), archived: true }));
+    await four.s.prSync.sweep();
+    assert.equal(archived.calls.filter(([, number]) => number === 901).length, 0);
+  } finally {
+    four.s.close();
   }
 });
 

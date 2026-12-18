@@ -18,7 +18,7 @@ contain (for example step H, hard rule 6 or "Implementer tiers"), that step or s
 - **No stack.** No stack line, no GitHub stack, no restack, no merge-order line.
 - **No merge.** The orchestrator never merges a PR and never asks about a merge. The user merges.
 - **No auto finish.** When every PR is open, the run is `paused`, not `finished`. The one
-  exception is a run in which every task is a delivered report (Phase 2, step 2). The user marks it
+  exception is a run in which every task is a delivered report or discarded (Phase 2, step 2). The user marks it
   as finished in the admin page, asks for more changes, or says that a PR is merged.
 - **Every question about one task parks only that task.** The other tasks are independent, so
   `L next` gives the next task. A question is run-level only when no task can move.
@@ -117,7 +117,8 @@ Follow "Run CI on a PR and check it" in `core.md` for the task's PR, with these 
 
 Go to Phase 2 only when all these conditions are true:
 
-- every `pr` task is `pr_open` or `merged`, and every report task is `delivered`;
+- every `pr` task is `pr_open`, `merged` or `discarded`, and every report task is `delivered`
+  or `discarded`;
 - no task is parked, and no task waits for an answer before its start (`held` of `L next` is
   empty). While a task waits for an answer and `L next` gives `null`, follow "Choose the next
   layer" in `core.md`: tell the user that the run waits for the answer, and stop your turn;
@@ -126,13 +127,14 @@ Go to Phase 2 only when all these conditions are true:
 Then:
 
 1. Give the report:
-   - a table: task, outcome (the PR, or the path of the report), CI result;
+   - a table: task, outcome (the PR, the path of the report, or `discarded` with its reason), CI
+     result;
    - the result of the shared-code check again, if it found a pair;
    - the items of "Report the follow-ups and the checkout" in `core.md`;
    - the three next actions of the user (below).
 2. Run `L run --set stage=finish --set state=paused --set nextStep="waits for the user: more
    changes, merged, or finished"`. Do not ask about a merge. Do not record a merge question.
-   Exception: if every task of the run is `delivered`, nothing waits for a merge. Then run
+   Exception: if every task of the run is `delivered` or `discarded`, nothing waits for a merge. Then run
    `L run --set stage=finish --set state=finished --set nextStep=null`, after the follow-up
    question and the question of "Update the repository profile" have their answers. If you asked
    neither, run it now.
@@ -203,7 +205,7 @@ The user can then do one of these three actions, for each task, at any time:
 7. Delete the session scratchpad files of that task, and the implementer's scratch outputs that name the
    task, in the scratch folder of the profile.
 8. Keep the run folder. It holds the plans, the findings and the tier data.
-9. If every task of the run is `merged` or `delivered`, no question is open, and the run is not
+9. If every task of the run is `merged`, `delivered` or `discarded`, no question is open, and the run is not
    `finished` yet, run
    `L run --set state=finished --set nextStep=null`. Otherwise keep the run as it is.
 10. Tell the user what you deleted, what you kept, and what waits, one line each.
@@ -260,6 +262,6 @@ the run. The new tasks join the run: do not start a second run for them.
 - A task is parked and its question has an answer, from either source: continue. Resume the
   parked task ("Questions and parked layers" in `core.md`).
 - A task is still `queued`, or in progress: continue the loop.
-- Every task is `pr_open`, `merged` or `delivered`, and no question waits: the run waits for the user. Give the
+- Every task is `pr_open`, `merged`, `delivered` or `discarded`, and no question waits: the run waits for the user. Give the
   user its report again (Phase 2, step 1), set `state=paused` again, and stop. Exception: if every
-  task is `delivered`, finish the run as Phase 2 step 2 says.
+  task is `delivered` or `discarded`, finish the run as Phase 2 step 2 says.
