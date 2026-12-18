@@ -17,6 +17,15 @@ const COLUMNS = [
 const PHASES = ['queued', 'implementing', 'review', 'fixing', 'final_checks', 'opening_pr', 'pr_open', 'merged', 'delivered', 'discarded'];
 /** True when the work of a layer is over: a merged PR, a delivered report, or a task that the user discarded. */
 const isOver = (l) => l.phase === 'merged' || l.phase === 'delivered' || l.phase === 'discarded';
+/**
+ * True for a layer whose PR this page asks GitHub about: an open PR, and the PR of a discarded
+ * layer. A discard does not close the PR, so it can still be open, or be merged later. The
+ * server's `watchesPr` is the same rule.
+ */
+const watchesPr = (l) => Boolean(l.pr) && (l.phase === 'pr_open' || l.phase === 'discarded');
+/** "Discarded at <phase>: <reason>", and the later merge of its PR when GitHub merged it. */
+const discardedText = (l) =>
+  `${l.discarded.from.replace('_', ' ')}${l.discarded.parked ? ' (parked)' : ''}: ${l.discarded.reason}${l.phase === 'merged' ? '. Its PR was merged on GitHub later.' : ''}`;
 
 const view = document.getElementById('view');
 const live = document.getElementById('live');
@@ -704,6 +713,11 @@ function archiveControl(state) {
 function confirmFinish(state) {
   const { run } = state;
   const openPrs = state.layers.filter((l) => l.phase === 'pr_open');
+  // A discard does not close its PR. Leave out a PR that GitHub said is closed or merged.
+  const discardedPrs = state.layers.filter((l) => l.phase === 'discarded' && l.pr).filter((l) => {
+    const known = ghCache.get(ghKey(run.id, l))?.value?.state;
+    return known !== 'CLOSED' && known !== 'MERGED';
+  });
   const unfinished = state.layers.filter((l) => l.column === 'todo' || l.column === 'in_progress' || l.column === 'needs_input');
   const recent = run.state === 'active' && !state.stale;
   openConfirm({
@@ -719,6 +733,15 @@ function confirmFinish(state) {
         h('li', null, `Now: ${run.state}, stage ${run.stage}.`),
         unfinished.length ? h('li', { class: 'warn-text' }, `${plural(unfinished.length, run.kind === 'tasks' ? 'task' : 'layer')} not done: ${unfinished.map((l) => l.id).join(', ')}.`) : null,
         openPrs.length ? h('li', null, `${plural(openPrs.length, 'PR')} still open: ${openPrs.map((l) => `#${l.pr?.number ?? '?'}`).join(', ')}. ${openPrs.length === 1 ? 'It stays' : 'They stay'} open.`) : null,
+        discardedPrs.length
+          ? h(
+              'li',
+              null,
+              `${plural(discardedPrs.length, 'PR')} of discarded ${discardedPrs.length === 1 ? 'task' : 'tasks'}: ${discardedPrs
+                .map((l) => `#${l.pr.number} (${l.id}${ghCache.get(ghKey(run.id, l))?.value?.state === 'OPEN' ? ', open on GitHub' : ''})`)
+                .join(', ')}. The discard did not close ${discardedPrs.length === 1 ? 'it' : 'them'}, and this does not close ${discardedPrs.length === 1 ? 'it' : 'them'}. Look at the PRs tab.`,
+            )
+          : null,
         state.openQuestions.length ? h('li', { class: 'warn-text' }, `${plural(state.openQuestions.length, 'open question')} will stay unanswered.`) : null,
       ),
       recent
@@ -1128,7 +1151,7 @@ function layerCard(state, l, showRun = false) {
     l.column === 'todo' && l.blockedBy.length ? h('p', { class: 'blocked' }, `Blocked by parked ${l.blockedBy.join(', ')}`) : null,
     l.column === 'todo' && l.waitsFor.length ? h('p', { class: 'waits' }, `Waits for ${l.waitsFor.join(', ')} (no PR yet)`) : null,
     // Text from a run is never a link: the reason shows as text.
-    l.discarded ? h('p', { class: 'muted small' }, `Discarded at ${l.discarded.from.replace('_', ' ')}: ${l.discarded.reason}`) : null,
+    l.discarded ? h('p', { class: 'muted small' }, `Discarded at ${discardedText(l)}`) : null,
   );
 }
 
@@ -1448,7 +1471,7 @@ function layerDetail(state, l) {
       field('Usage', usageText(state.usage?.layers?.[l.id])),
       // Text from a run is never a link: it shows as text.
       l.outcome === 'issue' || l.outcome === 'comment' ? field('Delivery', l.delivery ?? (l.phase === 'delivered' ? '-' : 'nothing went out yet: it needs your yes')) : null,
-      l.discarded ? field('Discarded', `at ${l.discarded.from.replace('_', ' ')}${l.discarded.parked ? ' (parked)' : ''}: ${l.discarded.reason}`) : null,
+      l.discarded ? field('Discarded', `at ${discardedText(l)}`) : null,
       field('Outcome', l.outcome !== 'pr' ? (l.report && state.plans.includes(l.report.replace(/^reports\//, '')) ? h('a', { href: planHref(l.report.replace(/^reports\//, '')) }, l.report.replace(/^reports\//, '')) : `${OUTCOME_LABEL[l.outcome] ?? l.outcome}, not delivered yet`) : 'pull request'),
     ),
     l.parked ? h('div', { class: 'parked' }, h('strong', null, `Parked at ${l.parked.phase}, round ${l.parked.round}, on ${l.parked.question}`)) : null,
@@ -1555,10 +1578,10 @@ function paintGh(key) {
   }
 }
 
-/** Ask GitHub about the open PRs of a run whose answer is missing or older than GH_TTL_MS. */
+/** Ask GitHub about the watched PRs of a run whose answer is missing or older than GH_TTL_MS. */
 async function loadGithub(state, { force = false } = {}) {
   const queue = state.layers
-    .filter((l) => l.pr && l.phase === 'pr_open')
+    .filter(watchesPr)
     .map((l) => ({ l, key: ghKey(state.run.id, l) }))
     .filter(({ key }) => {
       const entry = ghCache.get(key);
@@ -1595,7 +1618,8 @@ async function loadGithub(state, { force = false } = {}) {
 function renderPrs(state) {
   const withPr = state.layers.filter((l) => l.pr);
   const open = withPr.filter((l) => l.phase === 'pr_open');
-  const others = withPr.filter((l) => l.phase !== 'pr_open');
+  const discarded = withPr.filter((l) => l.phase === 'discarded');
+  const others = withPr.filter((l) => l.phase !== 'pr_open' && l.phase !== 'discarded');
   const noPr = state.layers.length - withPr.length;
   // The cells exist once the view shows this table; then ask GitHub for what is missing.
   setTimeout(() => loadGithub(state), 0);
@@ -1611,7 +1635,7 @@ function renderPrs(state) {
       h('td', null, l.task),
       h('td', { class: 'nowrap' }, pr),
       h('td', null, badge(l.phase.replace('_', ' '), l.phase === 'merged' ? 'fs-fixed' : null)),
-      l.phase === 'pr_open' ? ghCell(ghKey(state.run.id, l)) : h('td', { class: 'muted' }, '-'),
+      watchesPr(l) ? ghCell(ghKey(state.run.id, l)) : h('td', { class: 'muted' }, '-'),
     );
   };
 
@@ -1621,19 +1645,24 @@ function renderPrs(state) {
     h(
       'div',
       { class: 'prs-bar' },
-      h('span', null, `${plural(open.length, 'PR')} open, ${others.length} merged`, noPr ? h('span', { class: 'muted' }, ` · ${plural(noPr, 'layer')} with no PR yet`) : null),
-      open.length ? h('button', { type: 'button', class: 'btn small', onclick: () => loadGithub(state, { force: true }) }, 'Check GitHub again') : null,
+      h(
+        'span',
+        null,
+        `${plural(open.length, 'PR')} open, ${others.length} merged${discarded.length ? `, ${discarded.length} of discarded ${discarded.length === 1 ? 'task' : 'tasks'}` : ''}`,
+        noPr ? h('span', { class: 'muted' }, ` · ${plural(noPr, 'layer')} with no PR yet`) : null,
+      ),
+      open.length || discarded.length ? h('button', { type: 'button', class: 'btn small', onclick: () => loadGithub(state, { force: true }) }, 'Check GitHub again') : null,
     ),
     h(
       'table',
       { class: 'prs' },
       h('thead', null, h('tr', null, ['#', 'Layer', 'Task', 'PR', 'Run phase', 'GitHub'].map((t) => h('th', null, t)))),
-      h('tbody', null, [...open, ...others].map(row)),
+      h('tbody', null, [...open, ...discarded, ...others].map(row)),
     ),
     h(
       'p',
       { class: 'muted small' },
-      'GitHub states come from `gh pr view` in the clone, only for open PRs, and are kept for 1 minute. When GitHub says a PR is merged, the server records the merge through the task-manager helper. It does this for paused, finished and stale projects. In an active project, the session records merges, because a merge also starts its restack of the PRs above. The server also checks every minute, with no page open.',
+      'GitHub states come from `gh pr view` in the clone, only for open PRs and the PRs of discarded tasks, and are kept for 1 minute. A discard does not close its PR. When GitHub says a PR is merged, the server records the merge through the task-manager helper. It does this for paused, finished and stale projects. In an active project, the session records merges, because a merge also starts its restack of the PRs above. The server also checks every minute, with no page open.',
     ),
   );
 }

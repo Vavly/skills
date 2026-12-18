@@ -472,6 +472,36 @@ function dependencyClosure(layers, ids) {
 }
 
 /**
+ * A shortest dependsOn chain from one of `ids` to `target`, both ends included, or null. A
+ * breadth-first walk, so the chain in a message is the shortest one.
+ */
+function dependencyPath(layers, ids, target) {
+  const byId = new Map(layers.map((l) => [l.id, l]));
+  const from = new Map(ids.map((id) => [id, null]));
+  const queue = [...ids];
+  while (queue.length) {
+    const id = queue.shift();
+    if (id === target) {
+      const chain = [];
+      for (let at = id; at !== null; at = from.get(at)) chain.unshift(at);
+      return chain;
+    }
+    for (const dep of byId.get(id)?.dependsOn ?? []) {
+      if (from.has(dep)) continue;
+      from.set(dep, id);
+      queue.push(dep);
+    }
+  }
+  return null;
+}
+
+/** "directly", or "through l3, l2": the layers between the two ends of a dependsOn chain. */
+function throughText(chain) {
+  const between = chain.slice(1, -1);
+  return between.length ? `through ${between.join(', ')}` : 'directly';
+}
+
+/**
  * The discarded layers that a new dependsOn on `ids` would reach, directly or through other
  * layers. A discarded layer never gets its outcome, so a layer that waits for one waits for ever.
  */
@@ -480,10 +510,15 @@ function discardedReach(layers, ids) {
   return [...dependencyClosure(layers, ids)].filter((id) => byId.get(id)?.phase === DISCARDED).sort(byLayerNumber);
 }
 
-/** Fail when a new dependsOn on `ids` reaches a discarded layer. */
+/** Fail when a new dependsOn on `ids` reaches a discarded layer. The message names the chain. */
 function refuseDiscardedDeps(layers, ids, who) {
   const reached = discardedReach(layers, ids);
-  if (reached.length) fail(`${who}: dependsOn reaches the discarded ${reached.join(', ')}, which never gets its outcome; leave ${reached.length === 1 ? 'it' : 'them'} out`);
+  if (!reached.length) return;
+  const how = reached.map((id) => {
+    const chain = dependencyPath(layers, ids, id);
+    return `${id} (${chain.length === 1 ? 'named in dependsOn' : `through ${chain.slice(0, -1).join(' -> ')}`})`;
+  });
+  fail(`${who}: dependsOn reaches the discarded ${how.join(', ')}, which never gets its outcome; leave ${reached.length === 1 ? 'it' : 'them'} out`);
 }
 
 /**
@@ -567,8 +602,10 @@ function assertCanWork(run, layer, { verb = 'start', overLimit = true } = {}) {
 }
 
 /**
- * Move a layer directly above the highest layer whose PR is open or merged. Every other layer
- * (parked, or not started) stays above it. This is the place of a layer that starts, and of a
+ * Move a layer directly above the highest layer whose PR is open or merged, or that is discarded.
+ * Every other layer (parked, or not started) stays above it. A discarded layer counts here for the
+ * place only, never as a base: it sits with the work that is over (sinkDiscarded), so a new start
+ * goes above it, and the top of the order is never a discarded layer. This is the place of a layer that starts, and of a
  * parked layer that resumes, so the stack stays linear.
  */
 function placeAboveBase(run, layerId) {
@@ -577,7 +614,7 @@ function placeAboveBase(run, layerId) {
   const rest = ordered.filter((l) => l.id !== layerId);
   let anchor = -1;
   rest.forEach((l, index) => {
-    if (ANCHOR.has(l.phase) && !l.parked) anchor = index;
+    if ((ANCHOR.has(l.phase) || l.phase === DISCARDED) && !l.parked) anchor = index;
   });
   // A group of report layers keeps the order in which its layers started.
   if (isReportLike(self)) {
@@ -955,9 +992,14 @@ function setLayerUnlocked(root, runId, layerId, pairs, summary) {
   const mergeOnly = pairs.length === 1 && pairs[0][0] === 'phase' && pairs[0][1] === 'merged';
   const { dir, run } = load(root, runId, { finishedOk: mergeOnly });
   const layer = layerOf(run, layerId);
-  if (layer.phase === DISCARDED) fail(`layer ${layerId} is discarded: no command changes it`);
+  // A discard keeps the PR open on GitHub until the user says to close it. When GitHub merges it
+  // later, the ledger records the fact: `phase=merged` is the one write on a discarded layer.
+  const lateMerge = mergeOnly && layer.phase === DISCARDED && Boolean(layer.pr);
+  if (layer.phase === DISCARDED && !lateMerge) {
+    fail(`layer ${layerId} is discarded: no command changes it${layer.pr ? ', except phase=merged when GitHub merged its PR' : ''}`);
+  }
   // On a finished run, only a layer whose PR is open can be recorded as merged.
-  if (run.state === 'finished' && (layer.phase !== 'pr_open' || !layer.pr)) {
+  if (run.state === 'finished' && !lateMerge && (layer.phase !== 'pr_open' || !layer.pr)) {
     fail(`run ${run.id} is finished; reopen it first with: run --run ${run.id} --set state=paused`);
   }
   const before = layer.phase;
@@ -1638,7 +1680,9 @@ function followupFiledUnlocked(root, runId, followupId, issue) {
  *   - clears the park, and withdraws each open question of the layer;
  *   - in a stack run, for a layer with a PR: withdraws the open merge question and clears the CI
  *     record, because the top PR can change; it refuses while a merge yes is answered and not done;
- *   - accepts a finished run, like a merge record: a PR of that run can still be open.
+ *   - accepts a finished run, like a merge record: a PR of that run can still be open;
+ *   - moves the layer down, out of the live part of the order (sinkDiscarded), and records the
+ *     layers that were directly below and above it.
  * It prints the PR and the branch that the layer leaves behind, for the cleanup question.
  */
 function discardUnlocked(root, runId, layerId, { reason }) {
@@ -1656,8 +1700,9 @@ function discardUnlocked(root, runId, layerId, { reason }) {
     .map((l) => l.id)
     .sort(byLayerNumber);
   if (waiting.length) {
+    const chains = waiting.map((id) => `${id} ${throughText(dependencyPath(run.layers, [id], layerId))}`);
     fail(
-      `${waiting.join(', ')} depend${waiting.length === 1 ? 's' : ''} on ${layerId}, directly or through other layers, and would wait for it for ever. ` +
+      `${waiting.join(', ')} depend${waiting.length === 1 ? 's' : ''} on ${layerId} (${chains.join('; ')}), and would wait for it for ever. ` +
         `Discard ${waiting.length === 1 ? 'it' : 'them'} first, or change ${waiting.length === 1 ? 'its' : 'their'} dependsOn so that it no longer reaches ${layerId} (layer --set dependsOn=...), on the user's answer`,
     );
   }
@@ -1679,7 +1724,8 @@ function discardUnlocked(root, runId, layerId, { reason }) {
   const wasParked = Boolean(layer.parked);
   layer.parked = null;
   layer.phase = DISCARDED;
-  layer.discarded = { reason: why, from: before, parked: wasParked, ts: now() };
+  const between = sinkDiscarded(run, layerId);
+  layer.discarded = { reason: why, from: before, parked: wasParked, ...between, ts: now() };
   const own = openQuestions(questions).filter((q) => q.layer === layerId);
   const withdrawn = withdrawQuestions(questionsFile, [...own, ...merge], 'discard');
   const ciCleared = leavesStack && Boolean(run.ci);
@@ -1693,7 +1739,29 @@ function discardUnlocked(root, runId, layerId, { reason }) {
     round: layer.round,
     summary: `${layerId} discarded at ${before}${wasParked ? ' (parked)' : ''}: ${why}${withdrawn.length ? `; withdrew ${withdrawn.join(', ')}` : ''}${ciCleared ? '; CI record cleared' : ''}`,
   });
-  return { layer: layerId, phase: DISCARDED, from: before, withdrawn, pr: layer.pr ?? null, branch: layer.branch ?? null, runState: run.state };
+  return { layer: layerId, phase: DISCARDED, from: before, withdrawn, pr: layer.pr ?? null, branch: layer.branch ?? null, ...between, position: layer.position, runState: run.state };
+}
+
+/**
+ * Move a discarded layer directly above the highest layer below it whose work is over (merged,
+ * delivered or discarded), or to position 1. The layers of the stack that still move (open PRs,
+ * work, queued) then stay above it, so the top of the order is never a discarded layer. A
+ * discarded layer is never a base (ANCHOR leaves it out), so the move changes no base. Gives the
+ * ids of the layers that were directly below and above it before the discard (null at an end): a
+ * stack drop-out needs them, also when the layer does not move.
+ */
+function sinkDiscarded(run, layerId) {
+  const ordered = byPosition(run.layers);
+  const index = ordered.findIndex((l) => l.id === layerId);
+  const between = { below: ordered[index - 1]?.id ?? null, above: ordered[index + 1]?.id ?? null };
+  const [self] = ordered.splice(index, 1);
+  let target = index;
+  while (target > 0 && !OVER.has(ordered[target - 1].phase)) target -= 1;
+  ordered.splice(target, 0, self);
+  ordered.forEach((l, i) => {
+    l.position = i + 1;
+  });
+  return between;
 }
 
 export const setLayer = locked(setLayerUnlocked);
@@ -1739,7 +1807,11 @@ export function show(root, runId) {
     if (l.blockedBy.length) parts.push(`blocked by parked ${l.blockedBy.join(', ')}`);
     if (l.phase === 'queued' && l.waitsFor.length) parts.push(`waits for ${l.waitsFor.join(', ')}`);
     lines.push(`${parts.join(', ')} - ${l.task}`);
-    if (l.discarded) lines.push(`     DISCARDED at ${l.discarded.from}${l.discarded.parked ? ' (parked)' : ''}: ${l.discarded.reason}`);
+    if (l.discarded) {
+      const was = l.discarded.below !== undefined ? `, was between ${l.discarded.below ?? 'the bottom'} and ${l.discarded.above ?? 'the top'}` : '';
+      const late = l.phase === 'merged' ? '; its PR was merged on GitHub later' : '';
+      lines.push(`     DISCARDED at ${l.discarded.from}${l.discarded.parked ? ' (parked)' : ''}${was}: ${l.discarded.reason}${late}`);
+    }
     if (l.phase !== 'queued' && l.phase !== 'merged' && l.phase !== 'delivered') {
       lines.push(
         `     source ${l.source}; branch ${l.branch ?? '-'}; base ${l.base ?? '-'}@${l.baseTip ?? '-'}; head ${l.head ?? '-'}; ` +

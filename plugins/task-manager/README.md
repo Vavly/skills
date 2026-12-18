@@ -85,6 +85,10 @@ mean this one action. The rules of a discard:
 - A discard changes nothing on GitHub and in git by itself. If the task has a PR or a branch, the
   orchestrator closes or deletes it only when you say so.
 - A merged PR and a delivered report cannot be discarded.
+- The discarded task moves down in the order, below the tasks that still move, so it is never the
+  top of a stack.
+- If GitHub merges the PR of a discarded task later, the ledger records the merge. The dashboard
+  shows the GitHub state of that PR, and "Mark as finished" names it while it can still be open.
 
 One checkout has one writer, and the ledger enforces it at the start of each task. Report tasks
 change nothing in the checkout, so up to 4 of them can work at the same time when the profile

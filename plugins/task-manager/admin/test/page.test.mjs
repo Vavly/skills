@@ -229,7 +229,7 @@ test('PG-D. a discarded task shows its mark and reason, sits with the work that 
 
   const card = page('layerCard')(state, l1);
   assert.match(card.textContent, /discarded/);
-  assert.match(card.textContent, /Discarded at implementing: the user: search is out of scope/);
+  assert.match(card.textContent, /Discarded at implementing \(parked\): the user: search is out of scope/);
   assert.equal(byClass(card, 'parked').length, 0, 'a discarded task is no longer parked');
 
   // The Done column: the discarded task is in the group of the work that is over, not with the open PRs.
@@ -245,3 +245,39 @@ test('PG-D. a discarded task shows its mark and reason, sits with the work that 
   // An older withdrawal with no `by` still reads as an archive.
   assert.match(page('answerBlocked')(state, { ...parked, by: undefined }).textContent, /Withdrawn by the archive/);
 });
+
+test('PG-E. a discarded PR: the PRs tab shows it with its GitHub state, and the finish confirm names it until GitHub says it is closed', () => {
+  const page = loadPage();
+  const before = makeRun();
+  const root = path.join(path.dirname(before.run.checkout), 'runs');
+  const id = before.run.id;
+  core.setLayer(root, id, 'l2', [['phase', 'implementing']]);
+  core.setLayer(root, id, 'l2', [['pr', '41'], ['prUrl', 'https://github.com/o/r/pull/41'], ['phase', 'pr_open']]);
+  core.discard(root, id, 'l2', { reason: 'the user drops it' });
+  const state = readRun(root, id);
+
+  const prs = page('renderPrs')(state);
+  assert.match(prs.textContent, /0 PRs open, 0 merged, 1 of discarded task/);
+  assert.match(prs.textContent, /A discard does not close its PR/);
+  const cells = all(prs, (el) => el.dataset.gh !== undefined || el.attrs['data-gh'] !== undefined);
+  assert.equal(cells.length, 1, 'the discarded PR has a GitHub cell');
+
+  // The confirm: capture what it would show.
+  page('openConfirm = (o) => { globalThis.shown = o; }');
+  const facts = () => {
+    page('confirmFinish')(state);
+    return page('shown').content.map((n) => n?.textContent ?? '').join(' ');
+  };
+  assert.match(facts(), /1 PR of discarded task: #41 \(l2\)\. The discard did not close it, and this does not close it/);
+  page(`ghCache.set('${id}/l2/41', { at: Date.now(), value: { state: 'OPEN' } })`);
+  assert.match(facts(), /#41 \(l2, open on GitHub\)/);
+  page(`ghCache.set('${id}/l2/41', { at: Date.now(), value: { state: 'CLOSED' } })`);
+  assert.doesNotMatch(facts(), /discarded task/);
+
+  // GitHub merged it later: the card says so.
+  core.setLayer(root, id, 'l2', [['phase', 'merged']]);
+  const after = readRun(root, id);
+  const card = page('layerCard')(after, after.layers.find((l) => l.id === 'l2'));
+  assert.match(card.textContent, /Discarded at pr open: the user drops it\. Its PR was merged on GitHub later\./);
+});
+

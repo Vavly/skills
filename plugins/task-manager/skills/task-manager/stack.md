@@ -17,7 +17,8 @@ names it in its "depends on" list.
 A layer's base is the branch of the highest layer below it in the current order that has an open
 PR. If no layer below it has an open PR, its base is `origin/<default>`. The layer branches from the
 pushed tip of its base, and its PR base is that branch. A parked or waiting layer is never a base,
-because it is not pushed. Independent PRs that edit the same files
+because it is not pushed. A discarded layer is never a base, also while its PR is still open on
+GitHub: only a layer at the phase `pr_open` counts as a layer with an open PR here. Independent PRs that edit the same files
 conflict after the first merge. You also link the open PRs as one native GitHub stack
 ("GitHub stack").
 
@@ -186,15 +187,18 @@ gh api "repos/{owner}/{repo}/stacks/<stack>" \
   - A 422 means that a PR does not exist, or that it cannot go into the stack. One possible cause
     is a base that is not the head of the top PR. Other causes are a closed or merged PR, and a
     PR that is already in a stack. Compare `gh pr view <N> --json state,baseRefName` with the
-    layer below. Correct the ledger or the base. Do not unstack.
+    base by the rule of "Stack from the start". Correct the ledger or the base. Do not unstack.
   - A 403 or 404 on a create or add means that writes to stacks are not available. Record
     "no GitHub stacks" as in Phase 0, step 1, and continue with the base chain only.
 - **A PR closes without a merge, or a layer drops out.** A discard of a layer ("Discard a task" in
   `core.md`) is a drop-out when the layer has an open PR, or a branch that a layer above uses as
   its base. The PR above it keeps the closed branch as its base, and you cannot change the base
-  inside a stack. The branches above also still hold the commits of the closed layer. Stop and tell the user. Ask for one yes for two actions
-  (hard rule 6), with `L ask --session-only --authorization`: the unstack, and the removal of the closed layer's commits from the branches
-  above. After the yes:
+  inside a stack. The branches above also still hold the commits of the closed layer. Stop and
+  tell the user. Ask for one yes for two actions (hard rule 6), with
+  `L ask --session-only --authorization`: the unstack, and the removal of the closed layer's
+  commits from the branches above. The discard can move the layer down in the order: the layers
+  "above" and "below" it in the steps below are its neighbours before the discard, which `L show`
+  names (`was between <below> and <above>`). After the yes:
   1. Unstack: `gh api -X POST "repos/{owner}/{repo}/stacks/<stack>/unstack" -i`. A 204 means
      that the stack is dissolved: run `L run --set stack=null`. A 200 means that some PRs stay
      in the stack, for example PRs queued for merge. Then keep the stack number, tell the user,
